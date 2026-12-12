@@ -4,6 +4,8 @@
  */
 
 import { useState, useEffect, useLayoutEffect, useRef } from"react";
+import { collection, doc, getDoc, getDocs, limit, query, where } from "firebase/firestore";
+import { db } from "./utils/firebase";
 import { AppProvider } from "./utils/AppContext";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { AppUser, View } from"./types";
@@ -528,55 +530,108 @@ function AuthWrapper() {
   }, [state.loading, state.usersLoaded, state.settings?.inactivityTax, state.investors, state.investments, dispatch]);
 
   useEffect(() => {
-    if (!state.loading && state.usersLoaded) {
-       const savedUserId = localStorage.getItem("loggedInUserId");
-       const lastLoginTime = localStorage.getItem("lastLoginTime");
-       const savedRoleSession = getSavedRoleSession();
-       if (!savedUserId) {
-         clearRoleSession();
-       } else if (savedRoleSession && savedRoleSession.id === savedUserId) {
-         if (!state.currentUser || state.currentUser.id !== savedRoleSession.id) {
-           dispatch({ type: "SET_CURRENT_USER", payload: savedRoleSession });
-         }
-       } else if (savedUserId && savedUserId !== "admin") {
-         const cleanSavedId = savedUserId.trim().toLowerCase();
-         const user = state.users.find(
-           u =>
-             String(u.id || "").trim().toLowerCase() === cleanSavedId ||
-             String(u.userId || "").trim().toLowerCase() === cleanSavedId
-         );
-         if (user) {
-           const normalizedUser = normalizeAdminAccountUser(user);
-           const isDesktop = window.innerWidth >= 768;
-           const now = Date.now();
-           const twentyFourHours = 24 * 60 * 60 * 1000;
-           
-           if (isDesktop && (!lastLoginTime || now - parseInt(lastLoginTime) > twentyFourHours) && isAdminUser(normalizedUser)) {
-              // Needs 2FA. Do not auto login. Let Login page handle it.
-           } else if (!state.currentUser || state.currentUser.id !== normalizedUser.id) {
-             dispatch({ type: "SET_CURRENT_USER", payload: normalizedUser });
-           }
-         } else {
-           clearRoleSession();
-           if (state.currentUser && state.currentUser.id !== "admin") {
-             dispatch({ type: "SET_CURRENT_USER", payload: null });
-           }
-         }
-       } else if (savedUserId === "admin") {
-           const isDesktop = window.innerWidth >= 768;
-           const now = Date.now();
-           const twentyFourHours = 24 * 60 * 60 * 1000;
-           if (isDesktop && (!lastLoginTime || now - parseInt(lastLoginTime) > twentyFourHours)) {
-              // Needs 2FA.
-              if (state.currentUser) {
-                  dispatch({ type: "SET_CURRENT_USER", payload: null });
+    if (state.loading || !state.usersLoaded) return;
+    let cancelled = false;
+
+    const resolveSession = async () => {
+      const savedUserId = localStorage.getItem("loggedInUserId");
+      const lastLoginTime = localStorage.getItem("lastLoginTime");
+      const savedRoleSession = getSavedRoleSession();
+
+      if (!savedUserId) {
+        clearRoleSession();
+        if (!cancelled) setIsChecking(false);
+        return;
+      }
+
+      if (savedRoleSession && savedRoleSession.id === savedUserId) {
+        if (!state.currentUser || state.currentUser.id !== savedRoleSession.id) {
+          dispatch({ type: "SET_CURRENT_USER", payload: savedRoleSession });
+        }
+        if (!cancelled) setIsChecking(false);
+        return;
+      }
+
+      if (savedUserId !== "admin") {
+        const cleanSavedId = savedUserId.trim().toLowerCase();
+        let user = state.users.find(
+          (u) =>
+            String(u.id || "").trim().toLowerCase() === cleanSavedId ||
+            String(u.userId || "").trim().toLowerCase() === cleanSavedId
+        );
+
+        // Fetch only the single saved user document if state.users was not preloaded
+        if (!user && !savedUserId.startsWith("biz_") && !savedUserId.startsWith("inv_")) {
+          if (state.currentUser && (state.currentUser.id === savedUserId || state.currentUser.userId === savedUserId)) {
+            user = state.currentUser;
+          } else {
+            try {
+              const directSnap = await getDoc(doc(db, "users", savedUserId.trim()));
+              if (directSnap.exists()) {
+                const raw = directSnap.data() as AppUser;
+                user = { ...raw, id: raw.id || directSnap.id };
+              } else {
+                const upperId = savedUserId.trim().toUpperCase();
+                const qUser = query(
+                  collection(db, "users"),
+                  where("userId", "in", Array.from(new Set([savedUserId.trim(), upperId]))),
+                  limit(1)
+                );
+                const snap = await getDocs(qUser);
+                if (!snap.empty) {
+                  const d = snap.docs[0];
+                  const raw = d.data() as AppUser;
+                  user = { ...raw, id: raw.id || d.id };
+                }
               }
-           } else {
-              // Checked by immediate effect usually, but just in case
-           }
-       }
-       setIsChecking(false);
-    }
+            } catch (err) {
+              console.warn("Saved user session lookup failed:", err);
+            }
+          }
+        }
+
+        if (cancelled) return;
+
+        if (user) {
+          const normalizedUser = normalizeAdminAccountUser(user);
+          const isDesktop = window.innerWidth >= 768;
+          const now = Date.now();
+          const twentyFourHours = 24 * 60 * 60 * 1000;
+
+          if (
+            isDesktop &&
+            (!lastLoginTime || now - parseInt(lastLoginTime) > twentyFourHours) &&
+            isAdminUser(normalizedUser)
+          ) {
+            // Needs 2FA. Do not auto login. Let Login page handle it.
+          } else if (!state.currentUser || state.currentUser.id !== normalizedUser.id) {
+            dispatch({ type: "SET_CURRENT_USER", payload: normalizedUser });
+          }
+        } else {
+          clearRoleSession();
+          if (state.currentUser && state.currentUser.id !== "admin") {
+            dispatch({ type: "SET_CURRENT_USER", payload: null });
+          }
+        }
+      } else {
+        const isDesktop = window.innerWidth >= 768;
+        const now = Date.now();
+        const twentyFourHours = 24 * 60 * 60 * 1000;
+        if (isDesktop && (!lastLoginTime || now - parseInt(lastLoginTime) > twentyFourHours)) {
+          if (state.currentUser) {
+            dispatch({ type: "SET_CURRENT_USER", payload: null });
+          }
+        }
+      }
+
+      if (!cancelled) setIsChecking(false);
+    };
+
+    resolveSession();
+
+    return () => {
+      cancelled = true;
+    };
   }, [state.loading, state.usersLoaded, state.users]);
 
   const handleLogin = (userId: string, resolvedUser?: AppUser) => {

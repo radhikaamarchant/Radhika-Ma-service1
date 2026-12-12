@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, useRef, useCallback, useMemo, ReactNode } from "react";
-import { collection, doc, setDoc, updateDoc, deleteDoc, serverTimestamp, onSnapshot, query, where, getDoc, getDocs, limit } from "firebase/firestore";
+import { collection, doc, setDoc, updateDoc, deleteDoc, serverTimestamp, onSnapshot, query, where, getDoc, getDocs, getDocsFromCache, getCountFromServer, Timestamp, limit } from "firebase/firestore";
 import { db, auth } from "./firebase";
 import { Business, Investor, Investment, GlobalSettings, AppUser, Employee, CanonicalUserRole, MarketWatchlistItem } from "../types";
 import { getCurrentMarketPrice } from "./marketSimulator";
@@ -128,6 +128,25 @@ const applyChanges = <T extends { id?: string }>(currentList: T[], changes: any[
   return hasChanges ? Array.from(map.values()) : currentList;
 };
 
+const AGGREGATION_CACHE_TTL_MS = 30 * 60 * 1000;
+
+let cachedInvDirectory: { fetchedAt: number; list: Investor[] } | null = null;
+let cachedInvAggregation: { fetchedAt: number; map: Map<string, Investment[]> } | null = null;
+
+function isQuotaError(err: any): boolean {
+  const code = String(err?.code || "").toLowerCase();
+  const msg = String(err?.message || "").toLowerCase();
+  return code === "resource-exhausted" || msg.includes("quota exceeded");
+}
+
+function getQuotaErrorMessage(err: any): string {
+  if (err?.code === "permission-denied") return "Access restricted for this role.";
+  if (isQuotaError(err)) {
+    return "Firestore daily free-tier quota exceeded (resets at midnight Pacific). Using cached data where available.";
+  }
+  return "Database connection limited. Please retry later.";
+}
+
 const mergeBuckets = <T extends { id?: string }>(buckets: Map<string, Map<string, T>>): T[] => {
   const merged = new Map<string, T>();
   buckets.forEach((bucket) => {
@@ -164,7 +183,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [rawState.currentUser]
   );
 
-  // 1. Base listeners: users (for pre-login & role hydration) + global settings
+  // 1. Lightweight base listener: global settings doc ONLY (never scan full users collection before login!)
   useEffect(() => {
     let isMounted = true;
 
@@ -175,28 +194,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ...s,
           loading: false,
           usersLoaded: true,
-          error:
-            error?.code === "permission-denied"
-              ? "Access restricted for this account."
-              : "Database daily limit reached! Please try again tomorrow.",
+          error: getQuotaErrorMessage(error),
         }));
       }
     };
 
-    const unsubUsers = onSnapshot(
-      collection(db, "users"),
-      (snap) => {
-        if (!isMounted) return;
-        setRawState((s) => {
-          const newUsers = applyChanges(s.users, snap.docChanges());
-          const nextLoading = !s.currentUser ? false : s.loading;
-          if (s.users !== newUsers || !s.usersLoaded || s.loading !== nextLoading) {
-            return { ...s, users: newUsers, usersLoaded: true, loading: nextLoading };
-          }
-          return s;
-        });
-      },
-      handleBaseError
+    // Unblock login immediately without downloading the full users collection
+    setRawState((s) =>
+      s.usersLoaded && (!s.loading || s.currentUser)
+        ? s
+        : { ...s, usersLoaded: true, loading: s.currentUser ? s.loading : false }
     );
 
     const unsubSettings = onSnapshot(
@@ -218,7 +225,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     return () => {
       isMounted = false;
-      unsubUsers();
       unsubSettings();
     };
   }, []);
@@ -276,10 +282,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setRawState((s) => ({
           ...s,
           loading: false,
-          error:
-            error?.code === "permission-denied"
-              ? "Access restricted for this role."
-              : "Database daily limit reached! Please try again tomorrow.",
+          error: getQuotaErrorMessage(error),
         }));
       }
     };
@@ -291,15 +294,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
         investors: [],
         investments: [],
         employees: [],
+        users: [],
         loading: s.usersLoaded ? false : s.loading,
       }));
       return;
     }
 
-    // ADMIN: Full unrestricted access to all collections
+    // ADMIN: Bounded access to all collections (with explicit query limits)
     if (role === "ADMIN") {
+      const unsubUsers = onSnapshot(
+        query(collection(db, "users"), limit(500)),
+        (snap) => {
+          if (!isMounted) return;
+          setRawState((s) => {
+            const newUsers = applyChanges(s.users, snap.docChanges());
+            if (s.users !== newUsers) {
+              return { ...s, users: newUsers };
+            }
+            return s;
+          });
+        },
+        handleScopedError
+      );
+
       const unsubBusinesses = onSnapshot(
-        collection(db, "businesses"),
+        query(collection(db, "businesses"), limit(500)),
         (snap) => {
           if (!isMounted) return;
           setRawState((s) => {
@@ -329,7 +348,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       );
 
       const unsubInvestments = onSnapshot(
-        collection(db, "investments"),
+        query(collection(db, "investments"), limit(2500)),
         (snap) => {
           if (!isMounted) return;
           setRawState((s) => {
@@ -344,7 +363,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       );
 
       const unsubEmployees = onSnapshot(
-        collection(db, "employees"),
+        query(collection(db, "employees"), limit(500)),
         (snap) => {
           if (!isMounted) return;
           setRawState((s) => {
@@ -360,6 +379,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       return () => {
         isMounted = false;
+        unsubUsers();
         unsubBusinesses();
         unsubInvestors();
         unsubInvestments();
@@ -367,11 +387,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
     }
 
-    // BUSINESS_OWNER: Only own businesses (zero investors, zero employees, zero other businesses)
+    // BUSINESS_OWNER: Only own businesses (single doc listener when linkedBusinessId known, fallback only if missing)
     if (role === "BUSINESS_OWNER") {
       const unsubs: (() => void)[] = [];
       const bizBuckets = new Map<string, Map<string, Business>>();
       const userIds = getUserIdentifiers(cu);
+      const hasFirebaseUid = Boolean(cu.uid || auth.currentUser?.uid);
       const linkedBizIds = Array.from(
         new Set(
           [cu.linkedBusinessId, ...(Array.isArray(cu.linkedBusinessIds) ? cu.linkedBusinessIds : [])].filter(
@@ -413,62 +434,74 @@ export function AppProvider({ children }: { children: ReactNode }) {
         );
       };
 
-      if (userIds.length > 0) {
-        chunkArray(userIds, 10).forEach((chunk, idx) => {
-          attachBizQuery(
-            `ownerUserId_${idx}`,
-            query(collection(db, "businesses"), where("ownerUserId", "in", chunk))
-          );
-          attachBizQuery(
-            `ownerUid_${idx}`,
-            query(collection(db, "businesses"), where("ownerUid", "in", chunk))
-          );
-        });
-      }
+      let fallbackAttached = false;
+      const attachBizFallbacks = () => {
+        if (fallbackAttached || !isMounted) return;
+        fallbackAttached = true;
 
-      linkedBizIds.forEach((bizId) => {
+        if (userIds.length > 0) {
+          const nonSyntheticUserIds = userIds.filter((id) => !id.startsWith("biz_") && !id.startsWith("inv_"));
+          chunkArray(nonSyntheticUserIds, 10).forEach((chunk, idx) => {
+            if (chunk.length > 0) {
+              attachBizQuery(
+                `ownerUserId_${idx}`,
+                query(collection(db, "businesses"), where("ownerUserId", "in", chunk))
+              );
+              if (hasFirebaseUid) {
+                attachBizQuery(
+                  `ownerUid_${idx}`,
+                  query(collection(db, "businesses"), where("ownerUid", "in", chunk))
+                );
+              }
+            }
+          });
+        }
+
+        if (linkedBizIds.length > 0) {
+          chunkArray(linkedBizIds, 10).forEach((chunk, idx) => {
+            attachBizQuery(
+              `bizIdField_${idx}`,
+              query(collection(db, "businesses"), where("id", "in", chunk))
+            );
+          });
+        }
+
+        if (cu.linkedBusinessCode) {
+          const cleanCode = cu.linkedBusinessCode.trim();
+          const codeValues: (string | number)[] = [cleanCode];
+          if (/^\d+$/.test(cleanCode)) {
+            const num = Number(cleanCode);
+            if (Number.isSafeInteger(num)) codeValues.push(num);
+          }
+          attachBizQuery(
+            `bizCode_${cleanCode}`,
+            query(collection(db, "businesses"), where("businessId", "in", codeValues))
+          );
+        }
+      };
+
+      if (cu.linkedBusinessId) {
+        const directId = cu.linkedBusinessId.trim();
         unsubs.push(
           onSnapshot(
-            doc(db, "businesses", bizId),
+            doc(db, "businesses", directId),
             (docSnap) => {
               const bucket = new Map<string, Business>();
               if (docSnap.exists()) {
                 const data = docSnap.data() as Business;
                 const id = data.id || docSnap.id;
                 bucket.set(id, { ...data, id });
+              } else {
+                attachBizFallbacks();
               }
-              bizBuckets.set(`doc_${bizId}`, bucket);
+              bizBuckets.set(`doc_${directId}`, bucket);
               syncBusinesses();
             },
             handleScopedError
           )
         );
-      });
-
-      if (linkedBizIds.length > 0) {
-        chunkArray(linkedBizIds, 10).forEach((chunk, idx) => {
-          attachBizQuery(
-            `bizIdField_${idx}`,
-            query(collection(db, "businesses"), where("id", "in", chunk))
-          );
-        });
-      }
-
-      if (cu.linkedBusinessCode) {
-        const cleanCode = cu.linkedBusinessCode.trim();
-        const codeValues: (string | number)[] = [cleanCode];
-        if (/^\d+$/.test(cleanCode)) {
-          const num = Number(cleanCode);
-          if (Number.isSafeInteger(num)) codeValues.push(num);
-        }
-        attachBizQuery(
-          `bizCode_${cleanCode}`,
-          query(collection(db, "businesses"), where("businessId", "in", codeValues))
-        );
-        attachBizQuery(
-          `bizAltCode_${cleanCode}`,
-          query(collection(db, "businesses"), where("code", "in", codeValues))
-        );
+      } else {
+        attachBizFallbacks();
       }
 
       if (unsubs.length === 0) {
@@ -481,11 +514,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       };
     }
 
-    // INVESTOR: Only own investor profile(s) (zero employees, zero uninvested businesses, zero other investors)
+    // INVESTOR: Only own investor profile(s) (single doc listener when linkedInvestorId known, fallback only if missing)
     if (role === "INVESTOR") {
       const unsubs: (() => void)[] = [];
       const invBuckets = new Map<string, Map<string, Investor>>();
       const userIds = getUserIdentifiers(cu);
+      const hasFirebaseUid = Boolean(cu.uid || auth.currentUser?.uid);
       const linkedInvIds = Array.from(
         new Set(
           [cu.linkedInvestorId, ...(Array.isArray(cu.linkedInvestorIds) ? cu.linkedInvestorIds : [])].filter(
@@ -527,62 +561,74 @@ export function AppProvider({ children }: { children: ReactNode }) {
         );
       };
 
-      if (userIds.length > 0) {
-        chunkArray(userIds, 10).forEach((chunk, idx) => {
-          attachInvQuery(
-            `ownerUserId_${idx}`,
-            query(collection(db, "investors"), where("ownerUserId", "in", chunk))
-          );
-          attachInvQuery(
-            `ownerUid_${idx}`,
-            query(collection(db, "investors"), where("ownerUid", "in", chunk))
-          );
-        });
-      }
+      let fallbackAttached = false;
+      const attachInvFallbacks = () => {
+        if (fallbackAttached || !isMounted) return;
+        fallbackAttached = true;
 
-      linkedInvIds.forEach((invId) => {
+        if (userIds.length > 0) {
+          const nonSyntheticUserIds = userIds.filter((id) => !id.startsWith("biz_") && !id.startsWith("inv_"));
+          chunkArray(nonSyntheticUserIds, 10).forEach((chunk, idx) => {
+            if (chunk.length > 0) {
+              attachInvQuery(
+                `ownerUserId_${idx}`,
+                query(collection(db, "investors"), where("ownerUserId", "in", chunk))
+              );
+              if (hasFirebaseUid) {
+                attachInvQuery(
+                  `ownerUid_${idx}`,
+                  query(collection(db, "investors"), where("ownerUid", "in", chunk))
+                );
+              }
+            }
+          });
+        }
+
+        if (linkedInvIds.length > 0) {
+          chunkArray(linkedInvIds, 10).forEach((chunk, idx) => {
+            attachInvQuery(
+              `invIdField_${idx}`,
+              query(collection(db, "investors"), where("id", "in", chunk))
+            );
+          });
+        }
+
+        if (cu.linkedInvestorCode) {
+          const cleanCode = cu.linkedInvestorCode.trim();
+          const codeValues: (string | number)[] = [cleanCode];
+          if (/^\d+$/.test(cleanCode)) {
+            const num = Number(cleanCode);
+            if (Number.isSafeInteger(num)) codeValues.push(num);
+          }
+          attachInvQuery(
+            `invCode_${cleanCode}`,
+            query(collection(db, "investors"), where("investorId", "in", codeValues))
+          );
+        }
+      };
+
+      if (cu.linkedInvestorId) {
+        const directId = cu.linkedInvestorId.trim();
         unsubs.push(
           onSnapshot(
-            doc(db, "investors", invId),
+            doc(db, "investors", directId),
             (docSnap) => {
               const bucket = new Map<string, Investor>();
               if (docSnap.exists()) {
                 const data = docSnap.data() as Investor;
                 const id = data.id || docSnap.id;
                 bucket.set(id, { ...data, id });
+              } else {
+                attachInvFallbacks();
               }
-              invBuckets.set(`doc_${invId}`, bucket);
+              invBuckets.set(`doc_${directId}`, bucket);
               syncInvestors();
             },
             handleScopedError
           )
         );
-      });
-
-      if (linkedInvIds.length > 0) {
-        chunkArray(linkedInvIds, 10).forEach((chunk, idx) => {
-          attachInvQuery(
-            `invIdField_${idx}`,
-            query(collection(db, "investors"), where("id", "in", chunk))
-          );
-        });
-      }
-
-      if (cu.linkedInvestorCode) {
-        const cleanCode = cu.linkedInvestorCode.trim();
-        const codeValues: (string | number)[] = [cleanCode];
-        if (/^\d+$/.test(cleanCode)) {
-          const num = Number(cleanCode);
-          if (Number.isSafeInteger(num)) codeValues.push(num);
-        }
-        attachInvQuery(
-          `invCode_${cleanCode}`,
-          query(collection(db, "investors"), where("investorId", "in", codeValues))
-        );
-        attachInvQuery(
-          `invAltCode_${cleanCode}`,
-          query(collection(db, "investors"), where("code", "in", codeValues))
-        );
+      } else {
+        attachInvFallbacks();
       }
 
       if (unsubs.length === 0) {
@@ -658,18 +704,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     });
 
-    chunkArray(userIds, 10).forEach((chunk, idx) => {
-      if (chunk.length > 0) {
+    const bizOwnerCheckIds = userIds.filter((id) => !id.startsWith("biz_") && !id.startsWith("inv_") && !bizIds.includes(id));
+    if (bizOwnerCheckIds.length > 0) {
+      chunkArray(bizOwnerCheckIds, 10).forEach((chunk, idx) => {
         attachQuery(
           `bizOwner_${idx}`,
           query(collection(db, "investments"), where("businessOwnerUserId", "in", chunk))
         );
-        attachQuery(
-          `bizOwnerUid_${idx}`,
-          query(collection(db, "investments"), where("businessOwnerUid", "in", chunk))
-        );
-      }
-    });
+        if (rawState.currentUser?.uid || auth.currentUser?.uid) {
+          attachQuery(
+            `bizOwnerUid_${idx}`,
+            query(collection(db, "investments"), where("businessOwnerUid", "in", chunk))
+          );
+        }
+      });
+    }
 
     if (unsubs.length === 0) {
       setRawState((s) => (s.investments.length ? { ...s, investments: [] } : s));
@@ -739,18 +788,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     });
 
-    chunkArray(userIds, 10).forEach((chunk, idx) => {
-      if (chunk.length > 0) {
+    const invOwnerCheckIds = userIds.filter((id) => !id.startsWith("biz_") && !id.startsWith("inv_") && !invIds.includes(id));
+    if (invOwnerCheckIds.length > 0) {
+      chunkArray(invOwnerCheckIds, 10).forEach((chunk, idx) => {
         attachQuery(
           `invOwner_${idx}`,
           query(collection(db, "investments"), where("investorOwnerUserId", "in", chunk))
         );
-        attachQuery(
-          `invOwnerUid_${idx}`,
-          query(collection(db, "investments"), where("investorOwnerUid", "in", chunk))
-        );
-      }
-    });
+        if (rawState.currentUser?.uid || auth.currentUser?.uid) {
+          attachQuery(
+            `invOwnerUid_${idx}`,
+            query(collection(db, "investments"), where("investorOwnerUid", "in", chunk))
+          );
+        }
+      });
+    }
 
     if (unsubs.length === 0) {
       setRawState((s) => (s.investments.length ? { ...s, investments: [] } : s));
@@ -876,25 +928,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       );
     };
 
-    invIds.forEach((invId) => {
-      unsubs.push(
-        onSnapshot(
-          doc(db, "investors", invId),
-          (docSnap) => {
-            const bucket = new Map<string, Investor>();
-            if (docSnap.exists()) {
-              const data = docSnap.data() as Investor;
-              const id = data.id || docSnap.id;
-              bucket.set(id, { ...data, id });
-            }
-            invBuckets.set(`doc_${invId}`, bucket);
-            syncInvestors();
-          },
-          (err) => console.warn("Scoped business investor doc error:", err?.message || err)
-        )
-      );
-    });
-
     const invQueryValues: (string | number)[] = Array.from(
       new Set(
         invIds.flatMap((id) => {
@@ -998,7 +1031,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const sanitized = latestBusinesses.map((b) => {
         const bizInvs = minimalInvByBiz.get(b.id) || [];
         const price = getCurrentMarketPrice(b, bizInvs);
-        return sanitizeBusinessForWatchlist(b, price, false);
+        let activeInvestedAmount = 0;
+        let activeInvestorsCount = 0;
+        let completedPayoutAmount = 0;
+        for (const inv of bizInvs) {
+          if (inv.status === "active") {
+            activeInvestedAmount += Number(inv.amount || 0);
+            activeInvestorsCount += 1;
+          } else if (inv.status === "completed") {
+            completedPayoutAmount += Number(inv.amount || 0);
+          }
+        }
+        return sanitizeBusinessForWatchlist(b, price, false, {
+          activeInvestedAmount,
+          activeInvestorsCount,
+          completedPayoutAmount,
+        });
       });
       setOwnerWatchlist(sanitized);
       if (currentRole === "INVESTOR") {
@@ -1023,10 +1071,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     (async () => {
       try {
-        const invSnap = await getDocs(query(collection(db, "investments"), limit(1500)));
+        const now = Date.now();
+        if (cachedInvAggregation && now - cachedInvAggregation.fetchedAt < AGGREGATION_CACHE_TTL_MS) {
+          minimalInvByBiz = cachedInvAggregation.map;
+          syncWatchlist();
+          return;
+        }
+
+        const aggQuery = query(collection(db, "investments"), limit(1000));
+        let invSnap: any = null;
+        const lastTs = Number(localStorage.getItem("radhika_inv_agg_ts") || 0);
+        if (now - lastTs < AGGREGATION_CACHE_TTL_MS) {
+          try {
+            const cached = await getDocsFromCache(aggQuery);
+            if (!cached.empty) invSnap = cached;
+          } catch {}
+        }
+        if (!invSnap) {
+          invSnap = await getDocs(aggQuery);
+          try {
+            localStorage.setItem("radhika_inv_agg_ts", String(Date.now()));
+          } catch {}
+        }
+
         if (!isMounted) return;
         const grouped = new Map<string, Investment[]>();
-        invSnap.docs.forEach((d) => {
+        invSnap.docs.forEach((d: any) => {
           const data = d.data() as Investment;
           if (!data.businessId) return;
           const minimal = {
@@ -1047,6 +1117,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (arr) arr.push(minimal);
           else grouped.set(data.businessId, [minimal]);
         });
+        cachedInvAggregation = { fetchedAt: Date.now(), map: grouped };
         minimalInvByBiz = grouped;
         syncWatchlist();
       } catch (err) {
@@ -1060,7 +1131,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [currentRole, scopeKey]);
 
-  // 8. INVESTOR sanitized recipient directory for Radhika UPI P2P Transfers (excludes private ledger/balances)
+  // 8. INVESTOR unlimited peer directory for Radhika UPI & Chat (cached + incremental updatedAt delta sync: ALL new & old investors with minimal reads)
+  const [directoryRefreshTick, setDirectoryRefreshTick] = useState(0);
+  const lastDirCheckMsRef = useRef<number>(0);
+
+  useEffect(() => {
+    const onRefreshDirectory = () => {
+      const now = Date.now();
+      if (now - lastDirCheckMsRef.current < 15000) return;
+      setDirectoryRefreshTick((t) => t + 1);
+    };
+    window.addEventListener("refreshInvestorDirectory", onRefreshDirectory);
+    return () => window.removeEventListener("refreshInvestorDirectory", onRefreshDirectory);
+  }, []);
+
   useEffect(() => {
     if (currentRole !== "INVESTOR" || !rawState.currentUser) {
       setInvestorTransferDirectory((prev) => (prev.length ? [] : prev));
@@ -1068,29 +1152,110 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     let isMounted = true;
-    const unsubInvDirectory = onSnapshot(
-      query(collection(db, "investors"), limit(2000)),
-      (snap) => {
+    const now = Date.now();
+
+    const toSanitizedList = (docs: any[]): Investor[] => {
+      const seenIds = new Set<string>();
+      const sanitized: Investor[] = [];
+      docs.forEach((d: any) => {
+        const data = d.data() as Investor;
+        const resolvedId = String(data.id || d.id).trim();
+        if (!resolvedId || seenIds.has(resolvedId)) return;
+        seenIds.add(resolvedId);
+        sanitized.push(sanitizeInvestorForTransferDirectory({ ...data, id: resolvedId }));
+      });
+      return sanitized;
+    };
+
+    (async () => {
+      try {
+        lastDirCheckMsRef.current = now;
+        const dirCol = collection(db, "investors");
+
+        // 1) Instant zero-read paint from local IndexedDB cache or memory
+        if (cachedInvDirectory && cachedInvDirectory.list.length > 0) {
+          setInvestorTransferDirectory(cachedInvDirectory.list);
+        }
+
+        const cachedSnap = await getDocsFromCache(dirCol).catch(() => null);
+        if (cachedSnap && !cachedSnap.empty && isMounted) {
+          const cachedList = toSanitizedList(cachedSnap.docs);
+          if (cachedList.length > 0) {
+            cachedInvDirectory = { fetchedAt: now, list: cachedList };
+            setInvestorTransferDirectory(cachedList);
+          }
+        }
+
+        // Skip frequent server checks within 60s unless cache is empty
+        const lastSyncMs = Number(localStorage.getItem("radhika_inv_dir_sync_ms") || 0);
+        if (cachedSnap && !cachedSnap.empty && lastSyncMs > 0 && now - lastSyncMs < 60000) {
+          return;
+        }
+
+        // 2) Full unlimited fetch ONLY if cache is empty or server investor count differs (catches additions/deletions)
+        let needFullSync = !cachedSnap || cachedSnap.empty || lastSyncMs <= 0;
+        if (!needFullSync) {
+          try {
+            const countSnap = await getCountFromServer(dirCol);
+            const serverCount = countSnap.data().count;
+            if (serverCount !== cachedSnap!.size) {
+              needFullSync = true;
+            }
+          } catch {
+            // If count check fails offline, proceed with delta query
+          }
+        }
+
+        if (needFullSync) {
+          const fullSnap = await getDocs(dirCol);
+          if (!isMounted) return;
+          const allInvestors = toSanitizedList(fullSnap.docs);
+          cachedInvDirectory = { fetchedAt: Date.now(), list: allInvestors };
+          setInvestorTransferDirectory(allInvestors);
+          try {
+            localStorage.setItem("radhika_inv_dir_sync_ms", String(Date.now() - 5000));
+          } catch {}
+          return;
+        }
+
+        // 3) Lightweight incremental delta query (reads ONLY newly joined/updated investors since lastSyncMs)
+        const deltaSnap = await getDocs(
+          query(dirCol, where("updatedAt", ">", Timestamp.fromMillis(lastSyncMs))),
+        );
         if (!isMounted) return;
-        const seenIds = new Set<string>();
-        const sanitized: Investor[] = [];
-        snap.docs.forEach((d) => {
-          const data = d.data() as Investor;
-          const resolvedId = String(data.id || d.id).trim();
-          if (!resolvedId || seenIds.has(resolvedId)) return;
-          seenIds.add(resolvedId);
-          sanitized.push(sanitizeInvestorForTransferDirectory({ ...data, id: resolvedId }));
-        });
-        setInvestorTransferDirectory(sanitized);
-      },
-      (err) => console.warn("Investor transfer directory listener error:", err?.message || err)
-    );
+
+        try {
+          localStorage.setItem("radhika_inv_dir_sync_ms", String(Date.now() - 5000));
+        } catch {}
+
+        if (!deltaSnap.empty) {
+          const updatedCacheSnap = await getDocsFromCache(dirCol).catch(() => null);
+          const mergedMap = new Map<string, Investor>();
+          (updatedCacheSnap && !updatedCacheSnap.empty
+            ? toSanitizedList(updatedCacheSnap.docs)
+            : cachedInvDirectory?.list || []
+          ).forEach((inv) => {
+            if (inv.id) mergedMap.set(inv.id, inv);
+          });
+          toSanitizedList(deltaSnap.docs).forEach((inv) => {
+            if (inv.id) mergedMap.set(inv.id, inv);
+          });
+          const mergedList = Array.from(mergedMap.values());
+          cachedInvDirectory = { fetchedAt: Date.now(), list: mergedList };
+          setInvestorTransferDirectory(mergedList);
+        }
+      } catch (err: any) {
+        console.warn("Investor directory sync warning:", err?.message || err);
+        if (isMounted && isQuotaError(err)) {
+          setRawState((s) => ({ ...s, error: getQuotaErrorMessage(err) }));
+        }
+      }
+    })();
 
     return () => {
       isMounted = false;
-      unsubInvDirectory();
     };
-  }, [currentRole, scopeKey]);
+  }, [currentRole, scopeKey, directoryRefreshTick]);
 
   const dispatch = useCallback(async (action: Action) => {
     const cu = rawStateRef.current.currentUser;
@@ -1469,18 +1634,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
           await deleteDoc(doc(db, "businesses", effectiveAction.payload));
           break;
         }
-        case "ADD_INVESTOR":
+        case "ADD_INVESTOR": {
           await setDoc(doc(db, "investors", effectiveAction.payload.id), payloadWithTimestamp);
+          const sanitized = sanitizeInvestorForTransferDirectory(effectiveAction.payload);
+          setInvestorTransferDirectory((prev) => {
+            if (!prev.length && !cachedInvDirectory) return prev;
+            const next = [...prev.filter((i) => i.id !== sanitized.id), sanitized];
+            cachedInvDirectory = { fetchedAt: Date.now(), list: next };
+            return next;
+          });
           break;
-        case "UPDATE_INVESTOR":
+        }
+        case "UPDATE_INVESTOR": {
           await setDoc(doc(db, "investors", effectiveAction.payload.id), payloadWithTimestamp, { merge: true });
+          const sanitized = sanitizeInvestorForTransferDirectory(effectiveAction.payload);
+          setInvestorTransferDirectory((prev) => {
+            if (!prev.length && !cachedInvDirectory) return prev;
+            const exists = prev.some((i) => i.id === sanitized.id);
+            const next = exists
+              ? prev.map((i) => (i.id === sanitized.id ? sanitized : i))
+              : [...prev, sanitized];
+            cachedInvDirectory = { fetchedAt: Date.now(), list: next };
+            return next;
+          });
           break;
+        }
         case "DELETE_INVESTOR": {
           const invInvestments = rawStateRef.current.investments.filter(
             (i) => i.investorId === effectiveAction.payload
           );
           await Promise.all(invInvestments.map((inv) => deleteDoc(doc(db, "investments", inv.id))));
           await deleteDoc(doc(db, "investors", effectiveAction.payload));
+          setInvestorTransferDirectory((prev) => {
+            if (!prev.length && !cachedInvDirectory) return prev;
+            const next = prev.filter((i) => i.id !== effectiveAction.payload);
+            cachedInvDirectory = { fetchedAt: Date.now(), list: next };
+            return next;
+          });
           break;
         }
         case "ADD_INVESTMENT":
@@ -1562,11 +1752,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const marketWatchlist = useMemo<MarketWatchlistItem[]>(() => {
     if (currentRole === "ADMIN") {
+      const statsByBiz = new Map<
+        string,
+        { activeInvestedAmount: number; activeInvestorsCount: number; completedPayoutAmount: number }
+      >();
+      for (const inv of isolatedData.investments) {
+        if (!inv.businessId) continue;
+        const cur = statsByBiz.get(inv.businessId) || {
+          activeInvestedAmount: 0,
+          activeInvestorsCount: 0,
+          completedPayoutAmount: 0,
+        };
+        if (inv.status === "active") {
+          cur.activeInvestedAmount += Number(inv.amount || 0);
+          cur.activeInvestorsCount += 1;
+        } else if (inv.status === "completed") {
+          cur.completedPayoutAmount += Number(inv.amount || 0);
+        }
+        statsByBiz.set(inv.businessId, cur);
+      }
       return isolatedData.businesses.map((b) =>
         sanitizeBusinessForWatchlist(
           b,
           getCurrentMarketPrice(b, isolatedData.investments),
-          true
+          true,
+          statsByBiz.get(b.id)
         )
       );
     }
@@ -1580,7 +1790,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return sanitizeBusinessForWatchlist(
             owned,
             getCurrentMarketPrice(owned, isolatedData.investments),
-            false
+            false,
+            {
+              activeInvestedAmount: item.activeInvestedAmount,
+              activeInvestorsCount: item.activeInvestorsCount,
+              completedPayoutAmount: item.completedPayoutAmount,
+            }
           );
         }
         return item;
@@ -1603,7 +1818,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [currentRole, investorCatalog, isolatedData.businesses]);
 
   const exposedTransferRecipients = useMemo<Investor[]>(() => {
-    if (currentRole === "ADMIN") {
+    if (currentRole === "ADMIN" || currentRole === "BUSINESS_OWNER") {
       return isolatedData.investors;
     }
     if (currentRole === "INVESTOR") {

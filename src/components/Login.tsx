@@ -1,4 +1,6 @@
 import React, { useState } from "react";
+import { collection, doc, getDoc, getDocs, limit, query, where } from "firebase/firestore";
+import { db } from "../utils/firebase";
 import { useAppContext } from "../utils/AppContext";
 import { Logo } from "./Logo";
 import { Eye, EyeOff, ArrowLeft, User, CheckCircle2, LogIn, Loader2 } from "lucide-react";
@@ -87,6 +89,7 @@ export default function Login({ onLogin }: { onLogin: (userId: string, resolvedU
   
   // UI states
   const [showPassword, setShowPassword] = useState(false);
+  const [showAdminPasswordField, setShowAdminPasswordField] = useState(false);
   const [error, setError] = useState("");
   const [generatedUserId, setGeneratedUserId] = useState("");
   
@@ -95,9 +98,30 @@ export default function Login({ onLogin }: { onLogin: (userId: string, resolvedU
   const [recoveredPassword, setRecoveredPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
 
-  const generateUserId = () => {
+  const [createdSignupUser, setCreatedSignupUser] = useState<AppUser | null>(null);
+
+  const trimmedLoginId = loginId.trim();
+  const needsPasswordInput =
+    showAdminPasswordField ||
+    trimmedLoginId.toLowerCase() === "admin" ||
+    /^rmas/i.test(trimmedLoginId) ||
+    trimmedLoginId.includes("@");
+
+  const generateUserId = async (): Promise<string> => {
     let maxId = 108; // start from RMAS109
-    state.users.forEach(u => {
+    let userList = state.users;
+    if (userList.length === 0) {
+      const snap = await getDocs(
+        query(
+          collection(db, "users"),
+          where("userId", ">=", "RMAS"),
+          where("userId", "<=", "RMAS\uf8ff"),
+          limit(100)
+        )
+      );
+      userList = snap.docs.map((d) => ({ ...(d.data() as AppUser), id: (d.data() as AppUser).id || d.id }));
+    }
+    userList.forEach(u => {
       if (u.userId && u.userId.startsWith("RMAS")) {
         const num = parseInt(u.userId.replace("RMAS", ""), 10);
         if (!isNaN(num) && num > maxId) {
@@ -122,8 +146,8 @@ export default function Login({ onLogin }: { onLogin: (userId: string, resolvedU
     if (e) e.preventDefault();
     setIsLoading(true);
     try {
-      const newId = generateUserId();
-      const newUser = {
+      const newId = await generateUserId();
+      const newUser: AppUser = {
         id: newId,
         userId: newId,
         name: name,
@@ -138,6 +162,7 @@ export default function Login({ onLogin }: { onLogin: (userId: string, resolvedU
         payload: newUser
       });
       
+      setCreatedSignupUser(newUser);
       setGeneratedUserId(newId);
       setStep('signup_success');
     } catch (err) {
@@ -155,11 +180,14 @@ export default function Login({ onLogin }: { onLogin: (userId: string, resolvedU
     try {
       const result = await authenticatePortalLogin({
         identifier: loginId,
-        secret: loginPassword,
+        secret: needsPasswordInput ? loginPassword : "",
         users: state.users,
       });
 
-      if (result.kind === "admin") {
+      if (result.kind === "requires_password") {
+        setShowAdminPasswordField(true);
+        setError("Please enter password for this Admin account");
+      } else if (result.kind === "admin") {
         onLogin("admin");
       } else if (
         result.kind === "user_account" ||
@@ -168,7 +196,7 @@ export default function Login({ onLogin }: { onLogin: (userId: string, resolvedU
       ) {
         onLogin(result.userId, result.user);
       } else {
-        setError("Invalid ID or Bank IFSC Code");
+        setError(needsPasswordInput ? "Invalid User ID or Password" : "Invalid ID Number");
       }
     } catch (err) {
       console.error("Login error:", err);
@@ -178,18 +206,78 @@ export default function Login({ onLogin }: { onLogin: (userId: string, resolvedU
     }
   };
 
-  const handleRecoverPassword = (e: React.FormEvent) => {
+  const handleRecoverPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    const user = state.users.find(u => 
-      u.userId === forgotId || u.email === forgotId || u.id === forgotId
-    );
-    
-    if (user) {
-      setRecoveredPassword(user.password);
-      setError("");
-    } else {
-      setError("User not found");
+    const rawForgot = forgotId.trim();
+    const cleanForgot = rawForgot.toLowerCase();
+    if (!cleanForgot) return;
+
+    setIsLoading(true);
+    setError("");
+    try {
+      const matchesUser = (u: AppUser) =>
+        String(u.userId || "").trim().toLowerCase() === cleanForgot ||
+        String(u.email || "").trim().toLowerCase() === cleanForgot ||
+        String(u.id || "").trim().toLowerCase() === cleanForgot;
+
+      let user = state.users.find(matchesUser);
+      if (!user) {
+        const idVariants = Array.from(new Set([rawForgot, rawForgot.toUpperCase(), cleanForgot]));
+        const lookups: Promise<AppUser | undefined>[] = [
+          (async () => {
+            if (rawForgot.includes("/")) return undefined;
+            const snap = await getDoc(doc(db, "users", rawForgot));
+            if (!snap.exists()) return undefined;
+            const raw = snap.data() as AppUser;
+            const candidate = { ...raw, id: raw.id || snap.id };
+            return matchesUser(candidate) ? candidate : undefined;
+          })(),
+          (async () => {
+            const snap = await getDocs(
+              query(collection(db, "users"), where("userId", "in", idVariants), limit(1))
+            );
+            if (snap.empty) return undefined;
+            const d = snap.docs[0];
+            const raw = d.data() as AppUser;
+            const candidate = { ...raw, id: raw.id || d.id };
+            return matchesUser(candidate) ? candidate : undefined;
+          })(),
+        ];
+        if (rawForgot.includes("@")) {
+          lookups.push(
+            (async () => {
+              const snap = await getDocs(
+                query(
+                  collection(db, "users"),
+                  where("email", "in", Array.from(new Set([rawForgot, cleanForgot]))),
+                  limit(1)
+                )
+              );
+              if (snap.empty) return undefined;
+              const d = snap.docs[0];
+              const raw = d.data() as AppUser;
+              const candidate = { ...raw, id: raw.id || d.id };
+              return matchesUser(candidate) ? candidate : undefined;
+            })()
+          );
+        }
+        const results = await Promise.all(lookups);
+        user = results.find(Boolean);
+      }
+
+      if (user) {
+        setRecoveredPassword(user.password);
+        setError("");
+      } else {
+        setError("User not found");
+        setRecoveredPassword("");
+      }
+    } catch (err) {
+      console.error("Recover password lookup failed:", err);
+      setError("Unable to look up account right now.");
       setRecoveredPassword("");
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -384,7 +472,7 @@ export default function Login({ onLogin }: { onLogin: (userId: string, resolvedU
               </p>
               
               <button
-                onClick={() => onLogin(generatedUserId)}
+                onClick={() => onLogin(generatedUserId, createdSignupUser || undefined)}
                 className="w-full bg-[#4184f3] hover:bg-[#3367d6] text-white py-3.5 rounded text-[15px] font-medium transition-colors"
               >
                 Welcome to Kite page
@@ -410,33 +498,42 @@ export default function Login({ onLogin }: { onLogin: (userId: string, resolvedU
               <div className="relative">
                 <input
                   type="text"
-                  placeholder="User ID / ID Number"
+                  placeholder="ID Number / User ID"
                   className="w-full border border-[#e0e0e0] rounded py-3.5 px-4 text-[16px] !text-black dark:!text-black bg-white dark:bg-white focus:border-[#4184f3] focus:outline-none transition-colors"
                   value={loginId}
-                  onChange={(e) => { setLoginId(e.target.value); setError(""); }}
+                  onChange={(e) => {
+                    setLoginId(e.target.value);
+                    setError("");
+                    if (showAdminPasswordField && !e.target.value.trim()) {
+                      setShowAdminPasswordField(false);
+                      setLoginPassword("");
+                    }
+                  }}
                   required
                   autoFocus
                 />
                 <User className="absolute right-4 top-1/2 -translate-y-1/2 w-5 h-5 text-[#9b9b9b]" />
               </div>
 
-              <div className="relative">
-                <input
-                  type={showPassword ? "text" : "password"}
-                  placeholder="Password / Bank IFSC Code"
-                  className="w-full border border-[#e0e0e0] rounded py-3.5 px-4 pr-12 text-[16px] !text-black dark:!text-black bg-white dark:bg-white focus:border-[#4184f3] focus:outline-none transition-colors"
-                  value={loginPassword}
-                  onChange={(e) => { setLoginPassword(e.target.value); setError(""); }}
-                  required
-                />
-                <button
-                  type="button"
-                  className="absolute right-4 top-1/2 -translate-y-1/2 text-[#9b9b9b] hover:text-[#444444]"
-                  onClick={() => setShowPassword(!showPassword)}
-                >
-                  {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-                </button>
-              </div>
+              {needsPasswordInput && (
+                <div className="relative">
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    placeholder="Password"
+                    className="w-full border border-[#e0e0e0] rounded py-3.5 px-4 pr-12 text-[16px] !text-black dark:!text-black bg-white dark:bg-white focus:border-[#4184f3] focus:outline-none transition-colors"
+                    value={loginPassword}
+                    onChange={(e) => { setLoginPassword(e.target.value); setError(""); }}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="absolute right-4 top-1/2 -translate-y-1/2 text-[#9b9b9b] hover:text-[#444444]"
+                    onClick={() => setShowPassword(!showPassword)}
+                  >
+                    {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                  </button>
+                </div>
+              )}
 
               <button
                 type="submit"
@@ -449,13 +546,30 @@ export default function Login({ onLogin }: { onLogin: (userId: string, resolvedU
               {error && <div role="alert" className="text-[#DF514C] dark:text-[#E25F5B] text-[13px] font-medium text-center pt-1">{error}</div>}
             </form>
 
-            <div className="text-center mt-8">
-              <button 
-                onClick={() => setStep('forgot_password')} 
-                className="text-[#4184f3] hover:underline text-[14px]"
-              >
-                Forgot user ID or password?
-              </button>
+            <div className="text-center mt-8 space-y-3">
+              {!needsPasswordInput && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAdminPasswordField(true);
+                      setError("");
+                    }}
+                    className="text-[#666666] hover:text-[#4184f3] text-[13px]"
+                  >
+                    Admin login with password?
+                  </button>
+                </div>
+              )}
+              <div>
+                <button 
+                  type="button"
+                  onClick={() => setStep('forgot_password')} 
+                  className="text-[#4184f3] hover:underline text-[14px]"
+                >
+                  Forgot user ID or password?
+                </button>
+              </div>
             </div>
             
             <div className="mt-auto">

@@ -55,6 +55,7 @@ export default function MobileBottomNav({
         const Icon = item.icon;
         const isActive = currentView === item.id;
         const showBadge = item.id === "chat" && unreadChatCount > 0;
+        const compact = navItems.length >= 6;
         return (
           <button
             key={item.id}
@@ -62,11 +63,11 @@ export default function MobileBottomNav({
               triggerSelectionHaptic();
               onNavigate(item.id);
             }}
-            className={`flex-1 h-full flex flex-col items-center justify-center gap-1 ${isActive ?"text-[#4184F3] dark:text-[#4184F3]" :"text-[#2e2e34] dark:text-[#fafafa] hover:text-[#2e2e34] dark:hover:text-[#fafafa]"}`}
+            className={`flex-1 min-w-0 h-full flex flex-col items-center justify-center gap-1 ${isActive ?"text-[#4184F3] dark:text-[#4184F3]" :"text-[#2e2e34] dark:text-[#fafafa] hover:text-[#2e2e34] dark:hover:text-[#fafafa]"}`}
           >
             <div className="relative">
               <Icon
-                className={`w-[20px] h-[20px] ${isActive ?"text-[#4184F3] dark:text-[#4184F3]" :"text-[#2e2e34] dark:text-[#fafafa]"}`}
+                className={`${compact ? "w-[18px] h-[18px]" : "w-[20px] h-[20px]"} ${isActive ?"text-[#4184F3] dark:text-[#4184F3]" :"text-[#2e2e34] dark:text-[#fafafa]"}`}
                 strokeWidth={isActive ? 2 : 1.5}
               />
               {showBadge && (
@@ -76,7 +77,7 @@ export default function MobileBottomNav({
               )}
             </div>
             <span
-              className={`text-[10px] font-medium tracking-wide ${isActive ?"text-[#4184F3] dark:text-[#4184F3]" :"text-[#2e2e34] dark:text-[#fafafa]"}`}
+              className={`${compact ? "text-[9px]" : "text-[10px]"} font-medium tracking-wide truncate max-w-full px-0.5 ${isActive ?"text-[#4184F3] dark:text-[#4184F3]" :"text-[#2e2e34] dark:text-[#fafafa]"}`}
             >
               {item.label}
             </span>

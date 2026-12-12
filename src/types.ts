@@ -18,6 +18,11 @@ export interface MarketWatchlistItem {
   interestRate: number;
   status: "pending" | "listed" | "funded";
   displayAmount: number;
+  fundingRequired?: number;
+  registrationDate?: string;
+  activeInvestedAmount?: number;
+  activeInvestorsCount?: number;
+  completedPayoutAmount?: number;
 }
 
 export interface Business {
@@ -321,6 +326,21 @@ export interface Employee {
   }[];
 }
 
+export interface ChatPaymentSlip {
+  utr: string;
+  amount: number;
+  senderId: string;
+  senderCode?: string;
+  senderName: string;
+  recipientId: string;
+  recipientCode?: string;
+  recipientName: string;
+  bankName?: string;
+  accountLast4?: string;
+  note?: string;
+  dateIso: string;
+}
+
 export interface ChatRoom {
   id: string;
   type: "dm" | "group";
@@ -336,6 +356,8 @@ export interface ChatRoom {
   lastMessageAtMs?: number;
   lastMessageExpiresAtMs?: number;
   lastMessageSeenBy?: string[];
+  lastReadAtByMember?: Record<string, number>;
+  typingByMember?: Record<string, { name: string; untilMs: number }>;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -348,6 +370,7 @@ export interface ChatMessage {
   senderName: string;
   senderPhotoUrl?: string;
   text: string;
+  paymentSlip?: ChatPaymentSlip;
   createdAtMs: number;
   expiresAtMs?: number;
   seenBy: string[];

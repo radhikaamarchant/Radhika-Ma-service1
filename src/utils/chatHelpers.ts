@@ -1,16 +1,84 @@
 import { ChatMessage, ChatRoom, Investor, InvestorPresence } from "../types";
 
-export const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
-export const MUTUAL_SEEN_GRACE_MS = 12000;
-export const PRESENCE_HEARTBEAT_MS = 90000;
+export const ONLINE_OFFLINE_GRACE_MS = 30 * 1000;
+export const PRESENCE_HEARTBEAT_MS = 120000;
 export const PRESENCE_STALE_MS = 3 * 60 * 1000;
+export const TYPING_TTL_MS = 7000;
 
 export function isInvestorOnline(
   presence: Partial<InvestorPresence> | undefined | null,
   nowMs: number = Date.now(),
 ): boolean {
-  if (!presence || !presence.isOnline || !presence.lastActiveMs) return false;
-  return nowMs - presence.lastActiveMs <= PRESENCE_STALE_MS;
+  if (!presence || !presence.lastActiveMs) return false;
+  if (presence.isOnline === true) {
+    return nowMs - presence.lastActiveMs <= PRESENCE_STALE_MS;
+  }
+  // Keep green Online indicator visible for 30s after the user closes/leaves
+  return nowMs - presence.lastActiveMs <= ONLINE_OFFLINE_GRACE_MS;
+}
+
+export function formatLastSeen(
+  lastActiveMs?: number,
+  nowMs: number = Date.now(),
+): string {
+  if (!lastActiveMs || lastActiveMs <= 0) return "";
+  const diffMs = Math.max(0, nowMs - lastActiveMs);
+  if (diffMs < 60 * 1000) return "Last seen just now";
+  const diffMins = Math.floor(diffMs / 60000);
+  if (diffMins < 60) return `Last seen ${diffMins}m ago`;
+
+  try {
+    const target = new Date(lastActiveMs);
+    const current = new Date(nowMs);
+    const timeStr = target.toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+
+    const isSameDay =
+      target.getFullYear() === current.getFullYear() &&
+      target.getMonth() === current.getMonth() &&
+      target.getDate() === current.getDate();
+    if (isSameDay) return `Last seen today, ${timeStr}`;
+
+    const yesterday = new Date(current);
+    yesterday.setDate(current.getDate() - 1);
+    const isYesterday =
+      target.getFullYear() === yesterday.getFullYear() &&
+      target.getMonth() === yesterday.getMonth() &&
+      target.getDate() === yesterday.getDate();
+    if (isYesterday) return `Last seen yesterday, ${timeStr}`;
+
+    const dateStr = target.toLocaleDateString("en-IN", {
+      day: "2-digit",
+      month: "short",
+    });
+    return `Last seen ${dateStr}, ${timeStr}`;
+  } catch {
+    return "";
+  }
+}
+
+export function getActiveTypingMembers(
+  room: Pick<ChatRoom, "typingByMember"> | null | undefined,
+  myId: string,
+  nowMs: number = Date.now(),
+): Array<{ id: string; name: string; untilMs: number }> {
+  const map = room?.typingByMember;
+  if (!map || typeof map !== "object") return [];
+  const active: Array<{ id: string; name: string; untilMs: number }> = [];
+  for (const [memberId, info] of Object.entries(map)) {
+    if (!memberId || memberId === myId || !info) continue;
+    const untilMs = Number(info.untilMs || 0);
+    if (untilMs > nowMs) {
+      active.push({
+        id: memberId,
+        name: String(info.name || "Investor").trim() || "Investor",
+        untilMs,
+      });
+    }
+  }
+  return active;
 }
 
 /**
@@ -106,82 +174,22 @@ export function buildDmRoomId(idA: string, idB: string): string {
   return `dm_${pair[0]}__${pair[1]}`;
 }
 
-export function isMessageExpired(
-  msg: Pick<ChatMessage, "expiresAtMs">,
-  nowMs: number = Date.now(),
-  roomType: "dm" | "group" = "dm",
-): boolean {
-  // Group chats are persistent — no auto-expiry; users delete manually
-  if (roomType === "group") return false;
-  if (!msg.expiresAtMs || msg.expiresAtMs <= 0) return false;
-  return msg.expiresAtMs <= nowMs;
-}
-
-export function partitionMessagesByExpiry(
-  messages: ChatMessage[],
-  nowMs: number = Date.now(),
-  roomType: "dm" | "group" = "dm",
-): { active: ChatMessage[]; expired: ChatMessage[] } {
-  if (roomType === "group") {
-    return { active: messages, expired: [] };
-  }
-  const active: ChatMessage[] = [];
-  const expired: ChatMessage[] = [];
-  for (const msg of messages) {
-    if (isMessageExpired(msg, nowMs, roomType)) {
-      expired.push(msg);
-    } else {
-      active.push(msg);
-    }
-  }
-  return { active, expired };
-}
-
 /**
- * Returns true when a 1-on-1 DM room has active messages from BOTH participants
- * and EVERY active message has been seen by BOTH participants.
- * Never triggers for group chats.
+ * Checks whether a member has seen a specific message via either room-level
+ * lastReadAtByMember timestamp or legacy per-message seenBy array.
  */
-export function shouldAutoClearDmHistory(
-  room: Pick<ChatRoom, "type" | "memberIds"> | null | undefined,
-  activeMessages: ChatMessage[],
+export function hasMemberSeenMessage(
+  msg: Pick<ChatMessage, "senderId" | "createdAtMs" | "seenBy">,
+  memberId: string,
+  room?: Pick<ChatRoom, "lastReadAtByMember"> | null,
 ): boolean {
-  if (!room || room.type !== "dm") return false;
-  if (!Array.isArray(room.memberIds) || room.memberIds.length !== 2) return false;
-  if (activeMessages.length === 0) return false;
-
-  const [memberA, memberB] = room.memberIds;
-  if (!memberA || !memberB || memberA === memberB) return false;
-
-  let hasMemberASent = false;
-  let hasMemberBSent = false;
-
-  for (const msg of activeMessages) {
-    if (msg.senderId === memberA) hasMemberASent = true;
-    if (msg.senderId === memberB) hasMemberBSent = true;
-
-    const seen = Array.isArray(msg.seenBy) ? msg.seenBy : [];
-    const seenByA = seen.includes(memberA) || msg.senderId === memberA;
-    const seenByB = seen.includes(memberB) || msg.senderId === memberB;
-    if (!seenByA || !seenByB) {
-      return false;
-    }
+  if (!memberId) return false;
+  if (msg.senderId === memberId) return true;
+  const roomReadAt = Number(room?.lastReadAtByMember?.[memberId] || 0);
+  if (roomReadAt > 0 && roomReadAt >= Number(msg.createdAtMs || 0)) {
+    return true;
   }
-
-  return hasMemberASent && hasMemberBSent;
-}
-
-export function formatRemainingTtl(expiresAtMs?: number, nowMs: number = Date.now()): string {
-  if (!expiresAtMs || expiresAtMs <= 0) return "";
-  const diff = Math.max(0, expiresAtMs - nowMs);
-  if (diff <= 0) return "Expired";
-  const totalMinutes = Math.ceil(diff / 60000);
-  if (totalMinutes < 60) {
-    return `${totalMinutes}m left`;
-  }
-  const hours = Math.floor(totalMinutes / 60);
-  const mins = totalMinutes % 60;
-  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  return Array.isArray(msg.seenBy) && msg.seenBy.includes(memberId);
 }
 
 export function formatChatTime(tsMs?: number): string {
@@ -199,13 +207,11 @@ export function formatChatTime(tsMs?: number): string {
 export function isRoomUnreadForUser(
   room: ChatRoom,
   myId: string,
-  nowMs: number = Date.now(),
 ): boolean {
   if (!myId || !room.lastMessageText || !room.lastMessageAtMs) return false;
-  if (room.type !== "group" && room.lastMessageExpiresAtMs && room.lastMessageExpiresAtMs <= nowMs) {
-    return false;
-  }
   if (room.lastMessageSenderId === myId) return false;
+  const roomReadAt = Number(room.lastReadAtByMember?.[myId] || 0);
+  if (roomReadAt >= room.lastMessageAtMs) return false;
   const seen = Array.isArray(room.lastMessageSeenBy) ? room.lastMessageSeenBy : [];
   return !seen.includes(myId);
 }
@@ -213,12 +219,11 @@ export function isRoomUnreadForUser(
 export function computeUnreadRoomCount(
   rooms: ChatRoom[],
   myId: string,
-  nowMs: number = Date.now(),
 ): number {
   if (!myId) return 0;
   let count = 0;
   for (const room of rooms) {
-    if (isRoomUnreadForUser(room, myId, nowMs)) count += 1;
+    if (isRoomUnreadForUser(room, myId)) count += 1;
   }
   return count;
 }

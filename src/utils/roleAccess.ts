@@ -232,7 +232,12 @@ export function sanitizeInvestorForBusinessOwner(investor: Investor): Investor {
 export function sanitizeBusinessForWatchlist(
   business: Business,
   displayAmount: number,
-  includeOwnerName: boolean = false
+  includeOwnerName: boolean = false,
+  stats?: {
+    activeInvestedAmount?: number;
+    activeInvestorsCount?: number;
+    completedPayoutAmount?: number;
+  }
 ): MarketWatchlistItem {
   return {
     id: business.id,
@@ -247,6 +252,11 @@ export function sanitizeBusinessForWatchlist(
     interestRate: business.interestRate,
     status: business.status,
     displayAmount,
+    fundingRequired: business.fundingRequired,
+    registrationDate: business.registrationDate,
+    activeInvestedAmount: stats?.activeInvestedAmount ?? 0,
+    activeInvestorsCount: stats?.activeInvestorsCount ?? 0,
+    completedPayoutAmount: stats?.completedPayoutAmount ?? 0,
   };
 }
 
@@ -271,6 +281,16 @@ export function sanitizeInvestorForTransferDirectory(investor: Investor): Invest
     name: cleanName,
     shortName: String(investor.shortName || "").trim(),
     photoUrl: investor.photoUrl,
+    bio: typeof investor.bio === "string" ? investor.bio : undefined,
+    address: investor.address
+      ? {
+          flatHouse: String(investor.address.flatHouse || ""),
+          residentHouseName: String(investor.address.residentHouseName || ""),
+          landmark: String(investor.address.landmark || ""),
+          city: String(investor.address.city || ""),
+          state: String(investor.address.state || ""),
+        }
+      : undefined,
     totalInvested: 0,
     joinDate: "",
     rmasServiceCharge: 0,
@@ -553,7 +573,7 @@ export function getAllowedViewsForRole(role: CanonicalUserRole | null): PortalVi
   if (role === "INVESTOR") {
     return ["data-analysis", "investors", "investments", "chat", "admin"];
   }
-  // ADMIN keeps full access to all views
+  // ADMIN keeps full access to all views except investor-only chat
   return ["dashboard", "data-analysis", "businesses", "investors", "investments", "banking", "admin"];
 }
 

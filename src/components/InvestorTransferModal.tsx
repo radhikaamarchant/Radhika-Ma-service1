@@ -27,6 +27,15 @@ interface InvestorTransferModalProps {
   sender: Investor;
   senderBalance: number;
   onViewStatement?: () => void;
+  initialRecipientId?: string | null;
+  onTransferComplete?: (receipt: {
+    utr: string;
+    amount: number;
+    sender: Investor;
+    recipient: Investor;
+    note: string;
+    date: string;
+  }) => void | Promise<void>;
 }
 
 function roundCurrency(val: number): number {
@@ -107,6 +116,8 @@ export default function InvestorTransferModal({
   sender,
   senderBalance,
   onViewStatement,
+  initialRecipientId = null,
+  onTransferComplete,
 }: InvestorTransferModalProps) {
   const { state, role, dispatch } = useAppContext();
   const isInvestorRole = role === "INVESTOR";
@@ -217,6 +228,16 @@ export default function InvestorTransferModal({
     () => roundCurrency(liveSenderBalance - parsedAmount),
     [liveSenderBalance, parsedAmount]
   );
+
+  // Auto-select recipient when opened via chat /pay command
+  useEffect(() => {
+    if (isOpen) {
+      if (initialRecipientId) {
+        setSelectedRecipientId(initialRecipientId);
+        setTransferError(null);
+      }
+    }
+  }, [isOpen, initialRecipientId]);
 
   // Auto-focus amount input cleanly when a recipient is selected
   useEffect(() => {
@@ -347,6 +368,19 @@ export default function InvestorTransferModal({
         }),
         new Promise((resolve) => setTimeout(resolve, 650)),
       ]);
+
+      try {
+        await onTransferComplete?.({
+          utr,
+          amount: cleanAmount,
+          sender: freshSender,
+          recipient: freshRecipient,
+          note: trimmedNote,
+          date: nowIso,
+        });
+      } catch (slipErr) {
+        console.error("Transfer slip callback failed:", slipErr);
+      }
 
       setTransferReceipt({
         utr,

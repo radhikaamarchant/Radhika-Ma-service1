@@ -1,4 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
+import { db } from '../utils/firebase';
 import { useAppContext } from '../utils/AppContext';
 import { Logo } from './Logo';
 import { generateAppCode } from '../utils/totp';
@@ -19,9 +21,17 @@ export const DesktopLogin = ({ onLogin }: { onLogin: (userId: string, resolvedUs
   const [userId, setUserId] = useState(isSaved2FAEligible && savedUserId ? savedUserId : "");
   const [pendingUser, setPendingUser] = useState<AppUser | null>(null);
   const [password, setPassword] = useState("");
+  const [showAdminPasswordField, setShowAdminPasswordField] = useState(false);
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+
+  const trimmedUserId = userId.trim();
+  const needsPasswordInput =
+    showAdminPasswordField ||
+    trimmedUserId.toLowerCase() === "admin" ||
+    /^rmas/i.test(trimmedUserId) ||
+    trimmedUserId.includes("@");
 
   const findAdminCollectionUser = (identifier: string): AppUser | undefined => {
     const clean = identifier.trim().toLowerCase();
@@ -34,6 +44,58 @@ export const DesktopLogin = ({ onLogin }: { onLogin: (userId: string, resolvedUs
     return found ? normalizeAdminAccountUser(found) : undefined;
   };
 
+  const fetchSingleUserDoc = async (identifier: string): Promise<AppUser | null> => {
+    const clean = identifier.trim();
+    if (!clean || clean.toLowerCase() === "admin") return null;
+    try {
+      const directSnap = await getDoc(doc(db, "users", clean));
+      if (directSnap.exists()) {
+        const raw = directSnap.data() as AppUser;
+        return normalizeAdminAccountUser({ ...raw, id: raw.id || directSnap.id });
+      }
+      const qUser = query(
+        collection(db, "users"),
+        where("userId", "in", Array.from(new Set([clean, clean.toUpperCase()]))),
+        limit(1)
+      );
+      const snap = await getDocs(qUser);
+      if (!snap.empty) {
+        const d = snap.docs[0];
+        const raw = d.data() as AppUser;
+        return normalizeAdminAccountUser({ ...raw, id: raw.id || d.id });
+      }
+    } catch (err) {
+      console.warn("2FA user lookup warning:", err);
+    }
+    return null;
+  };
+
+  useEffect(() => {
+    if (
+      step !== 'code' ||
+      !isSaved2FAEligible ||
+      !savedUserId ||
+      savedUserId.trim().toLowerCase() === "admin" ||
+      pendingUser
+    ) {
+      return;
+    }
+    const existing = findAdminCollectionUser(savedUserId);
+    if (existing) {
+      setPendingUser(existing);
+      return;
+    }
+    let cancelled = false;
+    fetchSingleUserDoc(savedUserId).then((fetched) => {
+      if (!cancelled && fetched) {
+        setPendingUser(fetched);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [step, isSaved2FAEligible, savedUserId]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
@@ -43,9 +105,15 @@ export const DesktopLogin = ({ onLogin }: { onLogin: (userId: string, resolvedUs
       if (step === 'userid_password') {
         const result = await authenticatePortalLogin({
           identifier: userId,
-          secret: password,
+          secret: needsPasswordInput ? password : "",
           users: state.users,
         });
+
+        if (result.kind === "requires_password") {
+          setShowAdminPasswordField(true);
+          setError("Please enter password for this Admin account");
+          return;
+        }
 
         if (result.kind === "admin") {
           setPendingUser(null);
@@ -71,7 +139,7 @@ export const DesktopLogin = ({ onLogin }: { onLogin: (userId: string, resolvedUs
           return;
         }
 
-        setError("Invalid ID or Bank IFSC Code");
+        setError(needsPasswordInput ? "Invalid User ID or Password" : "Invalid ID Number");
       } else if (step === 'code') {
          if (userId.trim().toLowerCase() === "admin") {
            const expectedCode = generateAppCode("admin");
@@ -83,9 +151,13 @@ export const DesktopLogin = ({ onLogin }: { onLogin: (userId: string, resolvedUs
              return;
            }
          }
-         const user = pendingUser || findAdminCollectionUser(userId);
+         const user =
+           pendingUser ||
+           findAdminCollectionUser(userId) ||
+           (await fetchSingleUserDoc(userId));
          if (user) {
            const normalizedUser = normalizeAdminAccountUser(user);
+           setPendingUser(normalizedUser);
            const expectedCode = generateAppCode(normalizedUser.userId || normalizedUser.id || userId);
            if (code === expectedCode) {
              onLogin(normalizedUser.id || normalizedUser.userId || userId, normalizedUser);
@@ -134,31 +206,56 @@ export const DesktopLogin = ({ onLogin }: { onLogin: (userId: string, resolvedUs
              </div>
              <form onSubmit={handleSubmit} className="space-y-6">
                <div>
-                 <label className="block text-xs text-[#999999] mb-1">User ID</label>
+                 <label className="block text-xs text-[#999999] mb-1">ID Number / User ID</label>
                  <input 
                    type="text" 
-                   className="w-full bg-transparent border-b border-[#444444] py-2 focus:border-[#DF514C] dark:border-[#E25F5B] focus:outline-none transition-colors text-white"
+                   placeholder="Enter Investor / Business ID or User ID"
+                   className="w-full bg-transparent border-b border-[#444444] py-2 focus:border-[#DF514C] dark:border-[#E25F5B] focus:outline-none transition-colors text-white placeholder:text-[#555555]"
                    value={userId}
-                   onChange={e => { setUserId(e.target.value); setError(""); }}
+                   onChange={e => {
+                     setUserId(e.target.value);
+                     setError("");
+                     if (showAdminPasswordField && !e.target.value.trim()) {
+                       setShowAdminPasswordField(false);
+                       setPassword("");
+                     }
+                   }}
                    required
+                   autoFocus
                  />
                </div>
-               <div>
-                 <label className="block text-xs text-[#999999] mb-1">Password</label>
-                 <input 
-                   type="password" 
-                   className="w-full bg-transparent border-b border-[#444444] py-2 focus:border-[#DF514C] dark:border-[#E25F5B] focus:outline-none transition-colors text-white"
-                   value={password}
-                   onChange={e => { setPassword(e.target.value); setError(""); }}
-                   required
-                 />
-               </div>
+               {needsPasswordInput && (
+                 <div>
+                   <label className="block text-xs text-[#999999] mb-1">Password</label>
+                   <input 
+                     type="password" 
+                     className="w-full bg-transparent border-b border-[#444444] py-2 focus:border-[#DF514C] dark:border-[#E25F5B] focus:outline-none transition-colors text-white"
+                     value={password}
+                     onChange={e => { setPassword(e.target.value); setError(""); }}
+                     required
+                   />
+                 </div>
+               )}
                <button type="submit" disabled={isLoading} className="w-full bg-[#FF5722] hover:bg-[#FF5722] text-white font-medium py-3 rounded transition-colors mt-4 flex justify-center items-center disabled:opacity-100 disabled:pointer-events-none">
                  {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : "Login"}
                </button>
                {error && <div role="alert" className="text-[#DF514C] dark:text-[#E25F5B] text-sm font-medium text-center mt-2">{error}</div>}
-               <div className="mt-6 text-center">
-                 <span className="text-[#999999] text-[13px] hover:text-white cursor-pointer">Forgot user ID or password?</span>
+               <div className="mt-6 text-center space-y-2">
+                 {!needsPasswordInput && (
+                   <div>
+                     <button
+                       type="button"
+                       onClick={() => {
+                         setShowAdminPasswordField(true);
+                         setError("");
+                       }}
+                       className="text-[#999999] text-[12px] hover:text-white cursor-pointer"
+                     >
+                       Admin login with password?
+                     </button>
+                   </div>
+                 )}
+                 <span className="block text-[#999999] text-[13px] hover:text-white cursor-pointer">Forgot user ID or password?</span>
                </div>
              </form>
           </div>
