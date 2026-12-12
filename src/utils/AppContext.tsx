@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, useRef, useCallback, useMemo, ReactNode } from "react";
-import { collection, doc, setDoc, updateDoc, deleteDoc, serverTimestamp, onSnapshot, query, where, getDocs, limit } from "firebase/firestore";
+import { collection, doc, setDoc, updateDoc, deleteDoc, serverTimestamp, onSnapshot, query, where, getDoc, getDocs, limit } from "firebase/firestore";
 import { db, auth } from "./firebase";
 import { Business, Investor, Investment, GlobalSettings, AppUser, Employee, CanonicalUserRole, MarketWatchlistItem } from "../types";
 import { getCurrentMarketPrice } from "./marketSimulator";
@@ -16,6 +16,7 @@ import {
   normalizeUserRole,
   sanitizeBusinessForInvestor,
   sanitizeBusinessForWatchlist,
+  sanitizeInvestorForTransferDirectory,
 } from "./roleAccess";
 import { saveRoleSession } from "./authLogin";
 
@@ -23,6 +24,7 @@ export interface AppState {
   usersLoaded: boolean;
   businesses: Business[];
   investors: Investor[];
+  transferRecipients: Investor[];
   investments: Investment[];
   marketWatchlist: MarketWatchlistItem[];
   users: AppUser[];
@@ -40,6 +42,17 @@ type Action =
   | { type: "DELETE_BUSINESS"; payload: string }
   | { type: "ADD_INVESTOR"; payload: Investor }
   | { type: "UPDATE_INVESTOR"; payload: Investor }
+  | {
+      type: "TRANSFER_INVESTOR_FUNDS";
+      payload: {
+        senderId: string;
+        recipientId: string;
+        amount: number;
+        note?: string;
+        utr: string;
+        date: string;
+      };
+    }
   | { type: "DELETE_INVESTOR"; payload: string }
   | { type: "ADD_USER"; payload: AppUser }
   | { type: "UPDATE_USER"; payload: AppUser }
@@ -129,6 +142,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [rawState, setRawState] = useState<AppState>({
     businesses: [],
     investors: [],
+    transferRecipients: [],
     investments: [],
     marketWatchlist: [],
     users: [],
@@ -140,6 +154,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   });
   const [ownerWatchlist, setOwnerWatchlist] = useState<MarketWatchlistItem[]>([]);
   const [investorCatalog, setInvestorCatalog] = useState<Business[]>([]);
+  const [investorTransferDirectory, setInvestorTransferDirectory] = useState<Investor[]>([]);
 
   const rawStateRef = useRef(rawState);
   rawStateRef.current = rawState;
@@ -1045,12 +1060,153 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [currentRole, scopeKey]);
 
+  // 8. INVESTOR sanitized recipient directory for Radhika UPI P2P Transfers (excludes private ledger/balances)
+  useEffect(() => {
+    if (currentRole !== "INVESTOR" || !rawState.currentUser) {
+      setInvestorTransferDirectory((prev) => (prev.length ? [] : prev));
+      return;
+    }
+
+    let isMounted = true;
+    const unsubInvDirectory = onSnapshot(
+      query(collection(db, "investors"), limit(250)),
+      (snap) => {
+        if (!isMounted) return;
+        const sanitized = snap.docs.map((d) => {
+          const data = d.data() as Investor;
+          return sanitizeInvestorForTransferDirectory({ ...data, id: data.id || d.id });
+        });
+        setInvestorTransferDirectory(sanitized);
+      },
+      (err) => console.warn("Investor transfer directory listener error:", err?.message || err)
+    );
+
+    return () => {
+      isMounted = false;
+      unsubInvDirectory();
+    };
+  }, [currentRole, scopeKey]);
+
   const dispatch = useCallback(async (action: Action) => {
     const cu = rawStateRef.current.currentUser;
     const payload = "payload" in action ? action.payload : undefined;
 
     if (!canMutateForRole(cu, action.type, payload, rawStateRef.current)) {
       console.warn(`Blocked unauthorized action "${action.type}" for role ${normalizeUserRole(cu) || "GUEST"}`);
+      return;
+    }
+
+    const cleanObj = (obj: any): any => {
+      if (obj === null || typeof obj !== "object") {
+        if (typeof obj === "number" && Number.isNaN(obj)) return 0;
+        return obj;
+      }
+      if (Array.isArray(obj)) return obj.map(cleanObj);
+      return Object.fromEntries(
+        Object.entries(obj)
+          .filter(([_, v]) => v !== undefined)
+          .map(([k, v]) => [k, cleanObj(v)])
+      );
+    };
+
+    if (action.type === "TRANSFER_INVESTOR_FUNDS") {
+      const { senderId, recipientId, amount, note, utr, date } = action.payload;
+      const cleanAmount = Math.round((Number(amount) + Number.EPSILON) * 100) / 100;
+      if (!senderId || !recipientId || senderId === recipientId || !(cleanAmount > 0)) {
+        return;
+      }
+
+      const rawSender = rawStateRef.current.investors.find((i) => i.id === senderId);
+      if (!rawSender) return;
+
+      let rawRecipient = rawStateRef.current.investors.find((i) => i.id === recipientId);
+      if (!rawRecipient) {
+        try {
+          const recSnap = await getDoc(doc(db, "investors", recipientId));
+          if (recSnap.exists()) {
+            const recData = recSnap.data() as Investor;
+            rawRecipient = { ...recData, id: recData.id || recSnap.id };
+          }
+        } catch (err) {
+          console.warn("Unable to load recipient record before transfer:", err);
+        }
+      }
+      if (!rawRecipient) return;
+
+      const trimmedNote = (note || "").trim();
+      const noteSuffix = trimmedNote ? ` · Note: ${trimmedNote}` : "";
+      const nowIso = date || new Date().toISOString();
+
+      const senderFundHistory = [
+        ...(rawSender.fundHistory || []),
+        {
+          id: `tx_out_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+          amount: cleanAmount,
+          type: "WITHDRAW" as const,
+          category: "transfer",
+          date: nowIso,
+          title: `Paid to ${rawRecipient.name}`,
+          description: `Radhika UPI to A/c ${rawRecipient.bankDetails?.accountNumber || rawRecipient.investorId} (${rawRecipient.bankDetails?.bankName || "Bank"})${noteSuffix} · UTR: ${utr}`,
+          recipientId: rawRecipient.id,
+          recipientInvestorId: rawRecipient.investorId,
+          recipientName: rawRecipient.name,
+          utr,
+        },
+      ];
+
+      const recipientFundHistory = [
+        ...(rawRecipient.fundHistory || []),
+        {
+          id: `tx_in_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+          amount: cleanAmount,
+          type: "ADD" as const,
+          category: "transfer",
+          date: nowIso,
+          title: `Received from ${rawSender.name}`,
+          description: `Radhika UPI from ${rawSender.name} (ID: ${rawSender.investorId || rawSender.id})${noteSuffix} · UTR: ${utr}`,
+          senderId: rawSender.id,
+          senderInvestorId: rawSender.investorId,
+          senderName: rawSender.name,
+          utr,
+        },
+      ];
+
+      const updatedSender: Investor = {
+        ...rawSender,
+        fundHistory: senderFundHistory,
+      };
+      const updatedRecipient: Investor = {
+        ...rawRecipient,
+        fundHistory: recipientFundHistory,
+      };
+
+      setRawState((prevState) => ({
+        ...prevState,
+        investors: prevState.investors.map((i) =>
+          i.id === updatedSender.id
+            ? updatedSender
+            : i.id === updatedRecipient.id
+            ? updatedRecipient
+            : i
+        ),
+      }));
+
+      try {
+        await Promise.all([
+          setDoc(
+            doc(db, "investors", updatedSender.id),
+            cleanObj({ ...updatedSender, updatedAt: serverTimestamp() }),
+            { merge: true }
+          ),
+          setDoc(
+            doc(db, "investors", updatedRecipient.id),
+            cleanObj({ fundHistory: recipientFundHistory, updatedAt: serverTimestamp() }),
+            { merge: true }
+          ),
+        ]);
+      } catch (err) {
+        console.warn("Error persisting transfer to Firebase:", err);
+      }
       return;
     }
 
@@ -1095,9 +1251,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         isInvRole && action.type === "UPDATE_INVESTOR" && existingInv
           ? {
               ...existingInv,
+              name: typeof inv.name === "string" && inv.name.trim() ? inv.name : existingInv.name,
+              shortName: inv.shortName ?? existingInv.shortName,
               bio: inv.bio,
               address: inv.address,
               photoUrl: inv.photoUrl,
+              bankDetails: inv.bankDetails ?? existingInv.bankDetails,
+              fundHistory: Array.isArray(inv.fundHistory) ? inv.fundHistory : existingInv.fundHistory,
             }
           : inv;
       const shouldAttachOwner =
@@ -1274,19 +1434,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
 
     try {
-      const cleanObj = (obj: any): any => {
-        if (obj === null || typeof obj !== "object") {
-          if (typeof obj === "number" && Number.isNaN(obj)) return 0;
-          return obj;
-        }
-        if (Array.isArray(obj)) return obj.map(cleanObj);
-        return Object.fromEntries(
-          Object.entries(obj)
-            .filter(([_, v]) => v !== undefined)
-            .map(([k, v]) => [k, cleanObj(v)])
-        );
-      };
-
       const payloadWithTimestamp =
         "payload" in effectiveAction &&
         effectiveAction.payload &&
@@ -1450,14 +1597,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return Array.from(mergedMap.values());
   }, [currentRole, investorCatalog, isolatedData.businesses]);
 
+  const exposedTransferRecipients = useMemo<Investor[]>(() => {
+    if (currentRole === "ADMIN") {
+      return isolatedData.investors;
+    }
+    if (currentRole === "INVESTOR") {
+      return investorTransferDirectory;
+    }
+    return [];
+  }, [currentRole, isolatedData.investors, investorTransferDirectory]);
+
   const state = useMemo<AppState>(
     () => ({
       ...rawState,
       ...isolatedData,
       businesses: exposedBusinesses,
+      transferRecipients: exposedTransferRecipients,
       marketWatchlist,
     }),
-    [rawState, isolatedData, exposedBusinesses, marketWatchlist]
+    [rawState, isolatedData, exposedBusinesses, exposedTransferRecipients, marketWatchlist]
   );
 
   const contextValue = useMemo(

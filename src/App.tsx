@@ -19,6 +19,7 @@ import Investors from"./pages/Investors";
 import Investments from"./pages/Investments";
 import Banking from"./pages/Banking";
 import AdminPage from"./pages/AdminPage";
+import InvestorChat from "./pages/InvestorChat";
 import { Menu, X, WifiOff, Sun, Moon, Laptop } from"lucide-react";
 import { useTheme } from"./utils/ThemeContext";
 import { Logo } from "./components/Logo";
@@ -198,6 +199,8 @@ function MainLayout() {
         return <Investments />;
       case"banking":
         return <Banking />;
+      case"chat":
+        return <InvestorChat isActive={currentView === "chat"} />;
       case"admin":
         return <AdminPage />;
       default:
@@ -295,7 +298,7 @@ function MainLayout() {
 
           {/* Main Content */}
           <main className="flex-1 w-full min-w-0 overflow-y-auto overflow-x-hidden flex flex-col bg-white dark:bg-kite-bg text-kite-text relative main-container">
-            <div className="w-full px-0 py-0 pb-20 md:px-0 md:py-0 md:pb-8 lg:px-0 lg:py-0">
+            <div className={currentView === "chat" ? "w-full h-full p-0" : "w-full px-0 py-0 pb-20 md:px-0 md:py-0 md:pb-8 lg:px-0 lg:py-0"}>
               {effectiveRole === "ADMIN" && (
                 <div
                   style={{ display: currentView === "dashboard" ? "block" : "none" }}
@@ -344,6 +347,14 @@ function MainLayout() {
                   style={{ display: currentView === "banking" ? "block" : "none" }}
                 >
                   <Banking />
+                </div>
+              )}
+              {effectiveRole === "INVESTOR" && (
+                <div
+                  key={`chat_${effectiveRole || "guest"}`}
+                  style={{ display: currentView === "chat" ? "block" : "none" }}
+                >
+                  <InvestorChat isActive={currentView === "chat"} />
                 </div>
               )}
               <div

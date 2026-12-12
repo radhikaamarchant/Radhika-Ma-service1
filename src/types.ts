@@ -254,6 +254,7 @@ export type View =
   |"investors"
   |"investments"
   |"banking"
+  |"chat"
   |"admin";
 
 export interface CommissionSetting {
@@ -319,3 +320,36 @@ export interface Employee {
     accountNumber: string;
   }[];
 }
+
+export interface ChatRoom {
+  id: string;
+  type: "dm" | "group";
+  memberIds: string[];
+  adminIds?: string[];
+  createdBy: string;
+  name?: string;
+  description?: string;
+  photoUrl?: string;
+  lastMessageText?: string;
+  lastMessageSenderId?: string;
+  lastMessageSenderName?: string;
+  lastMessageAtMs?: number;
+  lastMessageExpiresAtMs?: number;
+  lastMessageSeenBy?: string[];
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  roomId: string;
+  senderId: string;
+  senderCode?: string;
+  senderName: string;
+  senderPhotoUrl?: string;
+  text: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  seenBy: string[];
+}
+

@@ -28,6 +28,16 @@ export default function TopNav({ currentView, onNavigate }: TopNavProps) {
   const isDualRole = hasDualRoleAccess(state.currentUser);
   const [adminName, setAdminName] = useState("Radhika Marchant");
   const [adminPhoto, setAdminPhoto] = useState<string | null>(null);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+
+  useEffect(() => {
+    const handleUnread = (e: Event) => {
+      const detail = (e as CustomEvent<{ count?: number }>).detail;
+      setUnreadChatCount(Number(detail?.count || 0));
+    };
+    window.addEventListener("investorChatUnreadCount", handleUnread);
+    return () => window.removeEventListener("investorChatUnreadCount", handleUnread);
+  }, []);
 
   useEffect(() => {
     const unsub = initAuth();
@@ -71,6 +81,7 @@ export default function TopNav({ currentView, onNavigate }: TopNavProps) {
       ? [
           { id: "investors" as View, label: "Portfolio" },
           { id: "investments" as View, label: "Investments" },
+          { id: "chat" as View, label: "Chat" },
         ]
       : [
           { id: "dashboard" as View, label: "Dashboard" },
@@ -111,6 +122,11 @@ export default function TopNav({ currentView, onNavigate }: TopNavProps) {
               }`}
             >
               <span className="text-[13px] font-medium tracking-wide">{item.label}</span>
+              {item.id === "chat" && unreadChatCount > 0 && (
+                <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-[#387DFF] dark:bg-[#1D9BF0] text-white text-[10px] font-semibold flex items-center justify-center">
+                  {unreadChatCount > 9 ? "9+" : unreadChatCount}
+                </span>
+              )}
             </button>
           );
         })}

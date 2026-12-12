@@ -15,6 +15,64 @@ export default function Login({ onLogin }: { onLogin: (userId: string, resolvedU
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
   }, []);
+
+  React.useLayoutEffect(() => {
+    if (isDesktop) return;
+
+    const rootEl = document.documentElement;
+    const bodyEl = document.body;
+
+    rootEl.classList.add("login-light-surface");
+    rootEl.style.backgroundColor = "#FFFFFF";
+    bodyEl.style.backgroundColor = "#FFFFFF";
+
+    let themeMeta =
+      document.getElementById("app-theme-color") ||
+      document.querySelector('meta[name="theme-color"]');
+    const createdThemeMeta = !themeMeta;
+    if (!themeMeta) {
+      themeMeta = document.createElement("meta");
+      themeMeta.setAttribute("name", "theme-color");
+      themeMeta.id = "app-theme-color";
+      document.head.appendChild(themeMeta);
+    }
+    const prevThemeContent = themeMeta.getAttribute("content");
+    themeMeta.setAttribute("content", "#FFFFFF");
+
+    let statusBarMeta = document.querySelector(
+      'meta[name="apple-mobile-web-app-status-bar-style"]'
+    );
+    const createdStatusBarMeta = !statusBarMeta;
+    if (!statusBarMeta) {
+      statusBarMeta = document.createElement("meta");
+      statusBarMeta.setAttribute("name", "apple-mobile-web-app-status-bar-style");
+      document.head.appendChild(statusBarMeta);
+    }
+    const prevStatusBarContent = statusBarMeta.getAttribute("content");
+    statusBarMeta.setAttribute("content", "default");
+
+    return () => {
+      rootEl.classList.remove("login-light-surface");
+      const isDarkActive = rootEl.classList.contains("dark");
+      rootEl.style.backgroundColor = isDarkActive ? "#000000" : "#FFFFFF";
+      bodyEl.style.backgroundColor = isDarkActive ? "#000000" : "#FFFFFF";
+      if (themeMeta) {
+        if (createdThemeMeta) {
+          themeMeta.remove();
+        } else if (prevThemeContent !== null) {
+          themeMeta.setAttribute("content", prevThemeContent);
+        }
+      }
+      if (statusBarMeta) {
+        if (createdStatusBarMeta) {
+          statusBarMeta.remove();
+        } else if (prevStatusBarContent !== null) {
+          statusBarMeta.setAttribute("content", prevStatusBarContent);
+        }
+      }
+    };
+  }, [isDesktop]);
+
   const { state, dispatch } = useAppContext();
 
   const [step, setStep] = useState<Step>('welcome');
@@ -153,8 +211,13 @@ export default function Login({ onLogin }: { onLogin: (userId: string, resolvedU
   if (isDesktop) return <DesktopLogin onLogin={onLogin} />;
 
   return (
-    <div className="min-h-[100dvh] bg-white flex flex-col md:items-center">
-      <div className="w-full max-w-[480px] min-h-[100dvh] flex flex-col px-6 md:px-8 py-6 relative">
+    <div className="login-page-shell min-h-[100dvh] w-full bg-[#FFFFFF] flex flex-col md:items-center relative">
+      {/* Solid opaque top safe-area shield extending to top:0 behind env(safe-area-inset-top) with zero blur */}
+      <div
+        className="md:hidden fixed top-0 left-0 right-0 z-[45] pointer-events-none login-top-safe-shield"
+        aria-hidden="true"
+      />
+      <div className="w-full max-w-[480px] flex-1 flex flex-col px-6 md:px-8 py-6 relative">
         
         {step === 'welcome' && (
           <div className="flex-1 flex flex-col pt-12 md:pt-16">

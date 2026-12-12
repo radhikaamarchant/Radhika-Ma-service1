@@ -377,6 +377,26 @@ body { font-family: var(--font-sans); font-weight: 400; background-color: var(--
   html.dark .ios-top-blur-shield {
     background-color: #000000 !important;
   }
+  .login-top-safe-shield {
+    height: env(safe-area-inset-top, 0px);
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    background-color: #FFFFFF !important;
+  }
+  .login-page-shell {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    background-color: #FFFFFF !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  html.login-light-surface,
+  html.dark.login-light-surface,
+  html.login-light-surface body,
+  html.dark.login-light-surface body {
+    background-color: #FFFFFF !important;
+    color-scheme: light !important;
+  }
   .mobile-modal-safe {
     padding-top: calc(env(safe-area-inset-top, 0px) + 16px) !important;
   }
@@ -385,6 +405,9 @@ body { font-family: var(--font-sans); font-weight: 400; background-color: var(--
       height: 100vh;
     }
     .ios-top-blur-shield {
+      height: max(env(safe-area-inset-top, 0px), 11px);
+    }
+    .login-top-safe-shield {
       height: max(env(safe-area-inset-top, 0px), 11px);
     }
   }
@@ -602,6 +625,7 @@ html.dark .bg-red-50, html.dark .bg-red-50\/50 {
 
 
 body[data-current-view="investors"].investor-detail-open .mobile-header-safe { display: none !important; }
+body[data-current-view="chat"].chat-thread-open .mobile-header-safe { display: none !important; }
 
 body[data-current-view="businesses"].business-detail-open .mobile-header-safe {
   background-color: #ffffff !important;

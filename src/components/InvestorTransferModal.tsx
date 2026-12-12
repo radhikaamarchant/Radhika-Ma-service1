@@ -108,7 +108,8 @@ export default function InvestorTransferModal({
   senderBalance,
   onViewStatement,
 }: InvestorTransferModalProps) {
-  const { state, dispatch } = useAppContext();
+  const { state, role, dispatch } = useAppContext();
+  const isInvestorRole = role === "INVESTOR";
 
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedRecipientId, setSelectedRecipientId] = useState<string | null>(null);
@@ -134,6 +135,14 @@ export default function InvestorTransferModal({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const isSubmittingRef = useRef(false);
 
+  const candidateRecipients = useMemo(
+    () =>
+      state.transferRecipients && state.transferRecipients.length > 0
+        ? state.transferRecipients
+        : state.investors,
+    [state.transferRecipients, state.investors]
+  );
+
   // Resolve latest sender and recipient from live AppContext state
   const liveSender = useMemo(
     () => state.investors.find((i) => i.id === sender.id) || sender,
@@ -143,9 +152,9 @@ export default function InvestorTransferModal({
   const selectedRecipient = useMemo(
     () =>
       selectedRecipientId
-        ? state.investors.find((i) => i.id === selectedRecipientId) || null
+        ? candidateRecipients.find((i) => i.id === selectedRecipientId) || null
         : null,
-    [state.investors, selectedRecipientId]
+    [candidateRecipients, selectedRecipientId]
   );
 
   const liveSenderBalance = useMemo(() => {
@@ -160,7 +169,7 @@ export default function InvestorTransferModal({
   }, [liveSender.name, state.businesses, state.investors, state.investments, state.settings, senderBalance]);
 
   const recipientCurrentBalance = useMemo(() => {
-    if (!selectedRecipient) return 0;
+    if (!selectedRecipient || isInvestorRole) return 0;
     return roundCurrency(
       getUnifiedBankBalance(
         selectedRecipient.name,
@@ -170,11 +179,11 @@ export default function InvestorTransferModal({
         state.settings
       )
     );
-  }, [selectedRecipient, state.businesses, state.investors, state.investments, state.settings]);
+  }, [selectedRecipient, isInvestorRole, state.businesses, state.investors, state.investments, state.settings]);
 
   const filteredInvestors = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const otherInvestors = state.investors.filter((i) => i.id !== liveSender.id);
+    const otherInvestors = candidateRecipients.filter((i) => i.id !== liveSender.id);
 
     if (!q) {
       return otherInvestors.slice(0, 8);
@@ -194,7 +203,7 @@ export default function InvestorTransferModal({
             String(i.bankDetails.accountNumber).toLowerCase().includes(q))
       )
       .slice(0, 12);
-  }, [state.investors, liveSender.id, searchQuery]);
+  }, [candidateRecipients, liveSender.id, searchQuery]);
 
   const parsedAmount = useMemo(() => {
     const n = parseFloat(amountRaw);
@@ -289,7 +298,7 @@ export default function InvestorTransferModal({
       const cleanAmount = roundCurrency(parsedAmount);
       const freshSender = state.investors.find((i) => i.id === liveSender.id) || liveSender;
       const freshRecipient =
-        state.investors.find((i) => i.id === selectedRecipient.id) || selectedRecipient;
+        candidateRecipients.find((i) => i.id === selectedRecipient.id) || selectedRecipient;
 
       const freshSenderBalance = roundCurrency(
         getUnifiedBankBalance(
@@ -308,80 +317,48 @@ export default function InvestorTransferModal({
         return;
       }
 
-      const freshRecipientBefore = roundCurrency(
-        getUnifiedBankBalance(
-          freshRecipient.name,
-          state.businesses,
-          state.investors,
-          state.investments,
-          state.settings
-        )
-      );
+      const freshRecipientBefore = isInvestorRole
+        ? 0
+        : roundCurrency(
+            getUnifiedBankBalance(
+              freshRecipient.name,
+              state.businesses,
+              state.investors,
+              state.investments,
+              state.settings
+            )
+          );
 
       const nowIso = new Date().toISOString();
       const utr = `RMUPI${Date.now()}${Math.floor(100 + Math.random() * 900)}`;
       const trimmedNote = paymentNote.trim();
-      const noteSuffix = trimmedNote ? ` · Note: ${trimmedNote}` : "";
-
-      const senderFundHistory = [
-        ...(freshSender.fundHistory || []),
-        {
-          id: `tx_out_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-          amount: cleanAmount,
-          type: "WITHDRAW" as const,
-          category: "transfer",
-          date: nowIso,
-          title: `Paid to ${freshRecipient.name}`,
-          description: `Radhika UPI to A/c ${freshRecipient.bankDetails?.accountNumber || freshRecipient.investorId} (${freshRecipient.bankDetails?.bankName || "Bank"})${noteSuffix} · UTR: ${utr}`,
-          recipientId: freshRecipient.id,
-          recipientInvestorId: freshRecipient.investorId,
-          recipientName: freshRecipient.name,
-          utr,
-        },
-      ];
-
-      const recipientFundHistory = [
-        ...(freshRecipient.fundHistory || []),
-        {
-          id: `tx_in_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-          amount: cleanAmount,
-          type: "ADD" as const,
-          category: "transfer",
-          date: nowIso,
-          title: `Received from ${freshSender.name}`,
-          description: `Radhika UPI from ${freshSender.name} (ID: ${freshSender.investorId || freshSender.id})${noteSuffix} · UTR: ${utr}`,
-          senderId: freshSender.id,
-          senderInvestorId: freshSender.investorId,
-          senderName: freshSender.name,
-          utr,
-        },
-      ];
-
-      const updatedSender: Investor = {
-        ...freshSender,
-        fundHistory: senderFundHistory,
-      };
-
-      const updatedRecipient: Investor = {
-        ...freshRecipient,
-        fundHistory: recipientFundHistory,
-      };
 
       await Promise.all([
-        dispatch({ type: "UPDATE_INVESTOR", payload: updatedSender }),
-        dispatch({ type: "UPDATE_INVESTOR", payload: updatedRecipient }),
+        dispatch({
+          type: "TRANSFER_INVESTOR_FUNDS",
+          payload: {
+            senderId: freshSender.id,
+            recipientId: freshRecipient.id,
+            amount: cleanAmount,
+            note: trimmedNote,
+            utr,
+            date: nowIso,
+          },
+        }),
         new Promise((resolve) => setTimeout(resolve, 650)),
       ]);
 
       setTransferReceipt({
         utr,
         amount: cleanAmount,
-        sender: updatedSender,
-        recipient: updatedRecipient,
+        sender: freshSender,
+        recipient: freshRecipient,
         note: trimmedNote,
         date: nowIso,
         senderRemainingBalance: roundCurrency(freshSenderBalance - cleanAmount),
-        recipientUpdatedBalance: roundCurrency(freshRecipientBefore + cleanAmount),
+        recipientUpdatedBalance: isInvestorRole
+          ? cleanAmount
+          : roundCurrency(freshRecipientBefore + cleanAmount),
       });
     } catch (err) {
       console.error("Transfer error:", err);
@@ -595,10 +572,10 @@ export default function InvestorTransferModal({
                 </div>
                 <div className="cred-recessed rounded-[12px] p-2.5">
                   <span className="text-[10px] uppercase tracking-wider cred-text-muted block">
-                    Recipient Balance
+                    {isInvestorRole ? "Credited Amount" : "Recipient Balance"}
                   </span>
                   <span className="text-[13px] font-mono font-semibold cred-text-emerald tabular-nums">
-                    ₹{formatINR(transferReceipt.recipientUpdatedBalance).replace("₹", "")}
+                    {isInvestorRole ? "+" : ""}₹{formatINR(transferReceipt.recipientUpdatedBalance).replace("₹", "")}
                   </span>
                 </div>
               </div>
@@ -857,6 +834,7 @@ export default function InvestorTransferModal({
                       {selectedRecipient.bankDetails?.ifscCode || "N/A"}
                     </span>
                   </div>
+                  {!isInvestorRole && (
                   <div className="col-span-2 pt-1 border-t cred-hairline flex justify-between items-center">
                     <span className="text-[10px] uppercase tracking-wider cred-text-muted">
                       Recipient Current Balance
@@ -865,6 +843,7 @@ export default function InvestorTransferModal({
                       ₹{formatINR(recipientCurrentBalance).replace("₹", "")}
                     </span>
                   </div>
+                  )}
                 </div>
               )}
             </div>

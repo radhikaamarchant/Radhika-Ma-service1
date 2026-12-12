@@ -255,6 +255,32 @@ export function sanitizeInvestmentForInvestor(investment: Investment): Investmen
   return rest;
 }
 
+export function sanitizeInvestorForTransferDirectory(investor: Investor): Investor {
+  return {
+    id: investor.id,
+    investorId: investor.investorId,
+    name: investor.name,
+    shortName: investor.shortName,
+    photoUrl: investor.photoUrl,
+    totalInvested: 0,
+    joinDate: "",
+    rmasServiceCharge: 0,
+    bankDetails: investor.bankDetails
+      ? {
+          bankName: investor.bankDetails.bankName || "",
+          accountNumber: investor.bankDetails.accountNumber || "",
+          ifscCode: investor.bankDetails.ifscCode || "",
+          accountHolderName: investor.bankDetails.accountHolderName || "",
+        }
+      : {
+          bankName: "",
+          accountNumber: "",
+          ifscCode: "",
+          accountHolderName: "",
+        },
+  };
+}
+
 export function isolateAppDataForRole(
   rawData: RawAppData,
   currentUser: AppUser | null
@@ -471,6 +497,21 @@ export function canMutateForRole(
         const target = rawData.investors.find((i) => i.id === payload?.id);
         return Boolean(target && isOwnedInvestor(target, currentUser));
       }
+      case "TRANSFER_INVESTOR_FUNDS": {
+        const senderTarget = rawData.investors.find((i) => i.id === payload?.senderId);
+        const ownsSender = Boolean(
+          senderTarget &&
+            (isOwnedInvestor(senderTarget, currentUser) || isOwnInvestorId(senderTarget.id) || isOwnInvestorId(senderTarget.investorId))
+        );
+        return Boolean(
+          payload &&
+            ownsSender &&
+            typeof payload.recipientId === "string" &&
+            payload.recipientId.trim().length > 0 &&
+            payload.recipientId !== payload.senderId &&
+            Number(payload.amount) > 0
+        );
+      }
       case "UPDATE_USER":
         return (
           payload &&
@@ -494,14 +535,14 @@ export function chunkArray<T>(items: T[], size: number): T[][] {
   return chunks;
 }
 
-export type PortalView = "dashboard" | "data-analysis" | "businesses" | "investors" | "investments" | "banking" | "admin";
+export type PortalView = "dashboard" | "data-analysis" | "businesses" | "investors" | "investments" | "banking" | "chat" | "admin";
 
 export function getAllowedViewsForRole(role: CanonicalUserRole | null): PortalView[] {
   if (role === "BUSINESS_OWNER") {
     return ["businesses", "investors", "admin"];
   }
   if (role === "INVESTOR") {
-    return ["data-analysis", "investors", "investments", "admin"];
+    return ["data-analysis", "investors", "investments", "chat", "admin"];
   }
   // ADMIN keeps full access to all views
   return ["dashboard", "data-analysis", "businesses", "investors", "investments", "banking", "admin"];

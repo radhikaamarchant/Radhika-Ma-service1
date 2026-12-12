@@ -585,12 +585,9 @@ export default function InvestorDetail({
               </label>
               <input
                 type="text"
-                disabled={isInvestor}
-                className={`w-full border border-kite-border rounded-sm px-3 py-2 text-[13px] md:text-[14px] font-medium text-kite-text transition-colors outline-none ${isInvestor ? "bg-kite-bg dark:bg-kite-surface cursor-not-allowed opacity-70" : "bg-transparent focus:ring-1 focus:ring-kite-blue focus:border-kite-blue"}`}
+                className="w-full border border-kite-border rounded-sm px-3 py-2 bg-transparent text-[13px] md:text-[14px] font-medium text-kite-text focus:ring-1 focus:ring-kite-blue focus:border-kite-blue transition-colors outline-none"
                 value={formData.name}
-                onChange={(e) => {
-                  if (!isInvestor) setFormData({ ...formData, name: e.target.value });
-                }}
+                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
               />
             </div>
             <div className="md:col-span-2">
@@ -715,8 +712,6 @@ export default function InvestorDetail({
                 value={formData.address.state}
               />
             </div>
-            {!isInvestor && (
-            <>
             <div className="md:col-span-2 pt-4 pb-2">
               <h4 className="text-[11px] md:text-[12px] font-medium text-kite-text uppercase tracking-wider">
                 Bank Details
@@ -777,8 +772,6 @@ export default function InvestorDetail({
                 }
               />
             </div>
-            </>
-            )}
           </div>
           <div className="mt-8 border-t border-kite-border pt-4 flex flex-col sm:flex-row justify-between items-center space-y-4 sm:space-y-0">
             {!isInvestor && (
@@ -900,7 +893,6 @@ export default function InvestorDetail({
             {isBankDetailsExpanded && (
               <div className="p-4">
                 {investor.bankDetails ? (
-                  <>
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                     <div>
                       <p className="text-[10px] md:text-[11px] text-kite-text-light uppercase">
@@ -935,22 +927,21 @@ export default function InvestorDetail({
                       </p>
                     </div>
                   </div>
-                  <div className="mt-4 flex flex-wrap justify-end items-center gap-2.5 border-t border-kite-border-soft pt-4">
-                    <button onClick={() => setCurrentView("funds")} className="flex items-center gap-1.5 px-4 py-1.5 border border-kite-blue text-kite-blue rounded text-[13px] hover:bg-kite-blue hover:text-white transition-colors cursor-pointer">
-                      <span className="w-2.5 h-2.5 border-2 border-current rounded-full inline-block"></span> Funds & Statement
-                    </button>
-                    {!isInvestor && !isBizOwner && (
-                    <button onClick={() => setShowTransferModal(true)} className="flex items-center gap-1.5 px-4 py-1.5 border border-[#4CAF50] text-[#4CAF50] dark:text-[#5B9A5D] hover:bg-[#4CAF50] hover:text-white rounded text-[13px] transition-colors font-medium cursor-pointer shadow-2xs">
-                      <ArrowUpRight className="w-3.5 h-3.5" /> Transfer ₹
-                    </button>
-                    )}
-                  </div>
-                  </>
                 ) : (
                   <p className="text-[13px] md:text-[14px] text-kite-text-light py-2">
                     No bank details added.
                   </p>
                 )}
+                <div className="mt-4 flex flex-wrap justify-end items-center gap-2.5 border-t border-kite-border-soft pt-4">
+                  <button onClick={() => setCurrentView("funds")} className="flex items-center gap-1.5 px-4 py-1.5 border border-kite-blue text-kite-blue rounded text-[13px] hover:bg-kite-blue hover:text-white transition-colors cursor-pointer">
+                    <span className="w-2.5 h-2.5 border-2 border-current rounded-full inline-block"></span> Funds & Statement
+                  </button>
+                  {!isBizOwner && (
+                  <button onClick={() => setShowTransferModal(true)} className="flex items-center gap-1.5 px-4 py-1.5 border border-[#4CAF50] text-[#4CAF50] dark:text-[#5B9A5D] hover:bg-[#4CAF50] hover:text-white rounded text-[13px] transition-colors font-medium cursor-pointer shadow-2xs">
+                    <ArrowUpRight className="w-3.5 h-3.5" /> Transfer ₹
+                  </button>
+                  )}
+                </div>
               </div>
             )}
             {""}
@@ -1277,7 +1268,7 @@ export default function InvestorDetail({
               </div>
             </div>
             
-            {!isInvestor && !isBizOwner && (
+            {!isBizOwner && (
             <div className="flex flex-col sm:flex-row gap-3 mt-8">
               <button 
                 onClick={() => setFundAction("add")}
@@ -1285,12 +1276,14 @@ export default function InvestorDetail({
               >
                 Add funds
               </button>
+              {!isInvestor && (
               <button 
                 onClick={() => setFundAction("withdraw")}
                 className="flex-1 bg-white dark:bg-kite-bg hover:bg-gray-50 dark:hover:bg-[#000000] active:scale-[0.98] text-kite-text border border-kite-border-soft font-medium py-2.5 rounded text-[14px] transition-all cursor-pointer"
               >
                 Withdraw
               </button>
+              )}
               <button 
                 onClick={() => setShowTransferModal(true)}
                 className="flex-1 bg-emerald-50 dark:bg-emerald-950/30 hover:bg-emerald-600 hover:text-white active:scale-[0.98] text-[#4CAF50] dark:text-[#5B9A5D] border border-[#4CAF50]/60 font-medium py-2.5 rounded text-[14px] transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
@@ -1330,7 +1323,7 @@ export default function InvestorDetail({
       </div>
       
       {/* Fund Modals */}
-      {!isInvestor && !isBizOwner && fundAction && createPortal(
+      {!isBizOwner && fundAction && (fundAction === "add" || !isInvestor) && createPortal(
         <div className="fixed inset-0 bg-black/60 z-[110] flex items-center justify-center p-4 animate-fade-in investors-portal">
           <div className="bg-white dark:bg-kite-surface w-full max-w-sm rounded-lg shadow-2xl overflow-hidden flex flex-col">
             <div className="p-4 border-b border-kite-border-soft flex items-center justify-between bg-gray-50 dark:bg-kite-bg/50">
@@ -1377,13 +1370,15 @@ export default function InvestorDetail({
                 onClick={() => {
                   const amt = parseFloat(fundAmount);
                   if (amt > 0) {
-                    const newFundHistory = investor.fundHistory || [];
-                    newFundHistory.push({
-                      id: Math.random().toString(36).substring(7),
-                      amount: amt,
-                      type: fundAction === "add" ? "ADD" : "WITHDRAW",
-                      date: new Date().toISOString()
-                    });
+                    const newFundHistory = [
+                      ...(investor.fundHistory || []),
+                      {
+                        id: Math.random().toString(36).substring(7),
+                        amount: amt,
+                        type: fundAction === "add" ? ("ADD" as const) : ("WITHDRAW" as const),
+                        date: new Date().toISOString()
+                      }
+                    ];
                     
                     const updatedInvestor = {
                       ...investor,
@@ -1503,7 +1498,7 @@ export default function InvestorDetail({
       </div>
     )}
 
-    {!isInvestor && !isBizOwner && showTransferModal && investor && (
+    {!isBizOwner && showTransferModal && investor && (
       <InvestorTransferModal
         isOpen={showTransferModal}
         onClose={() => setShowTransferModal(false)}
