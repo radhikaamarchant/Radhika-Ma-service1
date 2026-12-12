@@ -1,20 +1,13 @@
-import { ChatMessage, ChatRoom, Investor, InvestorPresence } from "../types";
+import { ChatMessage, ChatRoom, Investor } from "../types";
 
-export const ONLINE_OFFLINE_GRACE_MS = 30 * 1000;
-export const PRESENCE_HEARTBEAT_MS = 120000;
-export const PRESENCE_STALE_MS = 3 * 60 * 1000;
-export const TYPING_TTL_MS = 7000;
+export const ONLINE_MESSAGE_WINDOW_MS = 30 * 1000;
 
-export function isInvestorOnline(
-  presence: Partial<InvestorPresence> | undefined | null,
+export function isLastMessageOnline(
+  lastMessageAtMs?: number | null,
   nowMs: number = Date.now(),
 ): boolean {
-  if (!presence || !presence.lastActiveMs) return false;
-  if (presence.isOnline === true) {
-    return nowMs - presence.lastActiveMs <= PRESENCE_STALE_MS;
-  }
-  // Keep green Online indicator visible for 30s after the user closes/leaves
-  return nowMs - presence.lastActiveMs <= ONLINE_OFFLINE_GRACE_MS;
+  if (!lastMessageAtMs || lastMessageAtMs <= 0) return false;
+  return nowMs - lastMessageAtMs <= ONLINE_MESSAGE_WINDOW_MS;
 }
 
 export function formatLastSeen(
@@ -57,28 +50,6 @@ export function formatLastSeen(
   } catch {
     return "";
   }
-}
-
-export function getActiveTypingMembers(
-  room: Pick<ChatRoom, "typingByMember"> | null | undefined,
-  myId: string,
-  nowMs: number = Date.now(),
-): Array<{ id: string; name: string; untilMs: number }> {
-  const map = room?.typingByMember;
-  if (!map || typeof map !== "object") return [];
-  const active: Array<{ id: string; name: string; untilMs: number }> = [];
-  for (const [memberId, info] of Object.entries(map)) {
-    if (!memberId || memberId === myId || !info) continue;
-    const untilMs = Number(info.untilMs || 0);
-    if (untilMs > nowMs) {
-      active.push({
-        id: memberId,
-        name: String(info.name || "Investor").trim() || "Investor",
-        untilMs,
-      });
-    }
-  }
-  return active;
 }
 
 /**

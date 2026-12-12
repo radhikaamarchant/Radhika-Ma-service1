@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   collection,
   deleteDoc,
-  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -40,7 +39,7 @@ import {
 } from "lucide-react";
 import { db } from "../utils/firebase";
 import { useAppContext } from "../utils/AppContext";
-import { ChatMessage, ChatPaymentSlip, ChatRoom, Investor, InvestorPresence } from "../types";
+import { ChatMessage, ChatPaymentSlip, ChatRoom, Investor } from "../types";
 import ImageCropModal from "../components/ImageCropModal";
 import InvestorTransferModal from "../components/InvestorTransferModal";
 import BioRenderer from "../components/BioRenderer";
@@ -49,19 +48,15 @@ import { triggerSelectionHaptic } from "../utils/haptics";
 import { getUnifiedBankBalance } from "../utils/bankBalance";
 import { formatINR } from "../utils/mockData";
 import {
-  ONLINE_OFFLINE_GRACE_MS,
-  PRESENCE_HEARTBEAT_MS,
-  PRESENCE_STALE_MS,
-  TYPING_TTL_MS,
+  ONLINE_MESSAGE_WINDOW_MS,
   buildDmRoomId,
   computeUnreadRoomCount,
   extractInlineSlashIds,
   findInvestorBySlashToken,
   formatChatTime,
   formatLastSeen,
-  getActiveTypingMembers,
   hasMemberSeenMessage,
-  isInvestorOnline,
+  isLastMessageOnline,
   isRoomUnreadForUser,
   matchesInvestorSearch,
   parseSlashIdCommand,
@@ -232,8 +227,6 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
   const [isSending, setIsSending] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
-  const [presenceMap, setPresenceMap] = useState<Record<string, InvestorPresence>>({});
-  const [activePeerPresence, setActivePeerPresence] = useState<InvestorPresence | null>(null);
   const [confirmClearChat, setConfirmClearChat] = useState(false);
   const [expandedSeenMsgId, setExpandedSeenMsgId] = useState<string | null>(null);
 
@@ -288,16 +281,8 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
     readMs: 0,
     ts: 0,
   });
-  const lastTypingWriteRef = useRef<{ roomId: string; untilMs: number; sentAtMs: number }>({
-    roomId: "",
-    untilMs: 0,
-    sentAtMs: 0,
-  });
-  const typingClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seenErrorCooldownRef = useRef<number>(0);
   const quotaErrorCooldownRef = useRef<number>(0);
-  const lastPresenceWriteRef = useRef<{ online: boolean; ts: number }>({ online: false, ts: 0 });
-  const lastPresenceFetchMsRef = useRef<number>(0);
 
   // Refresh investor directory delta whenever Chat or Directory opens so newly joined investors appear immediately
   useEffect(() => {
@@ -305,170 +290,41 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
     window.dispatchEvent(new Event("refreshInvestorDirectory"));
   }, [isActive, myId, showNewChatDirectory, showCreateGroup]);
 
-  // Live clock every 30s ONLY while Chat tab is open for 5-hour DM countdown & presence freshness
+  // Refresh clock once when opening Chat tab or switching threads (no background setInterval)
   useEffect(() => {
-    if (!isActive) return;
-    setNowMs(Date.now());
-    const id = setInterval(() => {
+    if (isActive) {
       setNowMs(Date.now());
-    }, 30000);
-    return () => clearInterval(id);
-  }, [isActive]);
-
-  // Low-write online presence publisher (ONLY active while Chat tab is open, max 1 write / 3 min)
-  useEffect(() => {
-    if (!myId || !isActive) return;
-
-    const presenceRef = doc(db, "investorPresence", myId);
-    const publishPresence = async (online: boolean) => {
-      const now = Date.now();
-      if (now < quotaErrorCooldownRef.current) return;
-      if (online && lastPresenceWriteRef.current.online && now - lastPresenceWriteRef.current.ts < PRESENCE_HEARTBEAT_MS) {
-        return;
-      }
-      if (!online && !lastPresenceWriteRef.current.online) {
-        return;
-      }
-      lastPresenceWriteRef.current = { online, ts: now };
-      try {
-        await setDoc(
-          presenceRef,
-          {
-            id: myId,
-            investorId: myCode,
-            isOnline: online,
-            lastActiveMs: now,
-          },
-          { merge: true },
-        );
-      } catch (err: any) {
-        if (err?.code === "resource-exhausted") {
-          quotaErrorCooldownRef.current = Date.now() + 120000;
-        }
-      }
-    };
-
-    if (document.visibilityState === "visible") {
-      publishPresence(true);
     }
+  }, [isActive, activeRoomId]);
 
-    const heartbeat = setInterval(() => {
-      if (document.visibilityState === "visible") {
-        publishPresence(true);
-      }
-    }, PRESENCE_HEARTBEAT_MS);
-
-    const handleVisibilityChange = () => {
-      publishPresence(document.visibilityState === "visible");
+  // Zero-read / zero-write Online & Last Seen map derived solely from already-loaded rooms & messages
+  const peerLastMessageAtMap = useMemo(() => {
+    const map = new Map<string, number>();
+    const record = (senderId?: string | null, tsMs?: number | null) => {
+      if (!senderId || senderId === myId || !tsMs || tsMs <= 0) return;
+      const prev = map.get(senderId) || 0;
+      if (tsMs > prev) map.set(senderId, tsMs);
     };
-    const handlePageHide = () => {
-      publishPresence(false);
-    };
+    for (const room of rooms) {
+      record(room.lastMessageSenderId, room.lastMessageAtMs);
+    }
+    for (const msg of rawMessages) {
+      record(msg.senderId, msg.createdAtMs);
+    }
+    return map;
+  }, [rooms, rawMessages, myId]);
 
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    window.addEventListener("pagehide", handlePageHide);
-    window.addEventListener("beforeunload", handlePageHide);
-
-    return () => {
-      clearInterval(heartbeat);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-      window.removeEventListener("pagehide", handlePageHide);
-      window.removeEventListener("beforeunload", handlePageHide);
-      publishPresence(false);
-    };
-  }, [myId, myCode, isActive]);
-
-  // Low-read presence fetcher: queries recently active users (includes 30s offline grace window)
-  const fetchOnlinePresence = useCallback(
-    async (force = false) => {
-      if (!myId || Date.now() < quotaErrorCooldownRef.current) return;
-      const now = Date.now();
-      if (!force && now - lastPresenceFetchMsRef.current < 45000) return;
-      lastPresenceFetchMsRef.current = now;
-
-      try {
-        const qOnline = query(
-          collection(db, "investorPresence"),
-          where("lastActiveMs", ">=", now - PRESENCE_STALE_MS),
-          limit(200),
-        );
-        const snap = await getDocs(qOnline);
-        const next: Record<string, InvestorPresence> = {};
-        snap.forEach((d) => {
-          const data = d.data() as InvestorPresence;
-          const id = String(data.id || d.id).trim();
-          if (id) next[id] = { ...data, id };
-        });
-        setPresenceMap((prev) => {
-          const merged: Record<string, InvestorPresence> = { ...next };
-          // Preserve active DM peer's latest presence doc even if last seen is older
-          if (activePeerPresence?.id && !merged[activePeerPresence.id]) {
-            merged[activePeerPresence.id] = activePeerPresence;
-          }
-          // Preserve any offline peers just seen in prev if still fresh for Last seen
-          for (const [k, v] of Object.entries(prev) as [string, InvestorPresence][]) {
-            if (!merged[k] && v) merged[k] = v;
-          }
-          return merged;
-        });
-      } catch (err: any) {
-        if (err?.code === "resource-exhausted") {
-          quotaErrorCooldownRef.current = Date.now() + 120000;
-        }
-      }
+  const getPeerLastMessageAt = useCallback(
+    (peerId?: string | null): number => {
+      if (!peerId || peerId === myId) return 0;
+      return peerLastMessageAtMap.get(peerId) || 0;
     },
-    [myId, activePeerPresence],
+    [peerLastMessageAtMap, myId],
   );
 
-  useEffect(() => {
-    if (!myId || !isActive) return;
-    fetchOnlinePresence(false);
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") {
-        fetchOnlinePresence(false);
-      }
-    }, 60000);
-    return () => clearInterval(id);
-  }, [myId, isActive, fetchOnlinePresence]);
-
-  useEffect(() => {
-    if (isActive && (showNewChatDirectory || showCreateGroup)) {
-      fetchOnlinePresence(false);
-    }
-  }, [isActive, showNewChatDirectory, showCreateGroup, fetchOnlinePresence]);
-
-  // Smart timer to immediately flip Online -> Last seen once the 30s offline grace expires
-  useEffect(() => {
-    if (!isActive) return;
-    let earliestFlipMs = Infinity;
-    const checkGrace = (p?: InvestorPresence | null) => {
-      if (!p || p.isOnline || !p.lastActiveMs) return;
-      const expiresAt = p.lastActiveMs + ONLINE_OFFLINE_GRACE_MS;
-      if (expiresAt > nowMs && expiresAt < earliestFlipMs) {
-        earliestFlipMs = expiresAt;
-      }
-    };
-    checkGrace(activePeerPresence);
-    Object.values(presenceMap).forEach(checkGrace);
-    if (!Number.isFinite(earliestFlipMs)) return;
-
-    const delay = Math.max(200, earliestFlipMs - nowMs + 150);
-    const timer = setTimeout(() => {
-      setNowMs(Date.now());
-    }, delay);
-    return () => clearTimeout(timer);
-  }, [isActive, presenceMap, activePeerPresence, nowMs]);
-
   const isPeerOnline = useCallback(
-    (peerId?: string | null) => {
-      if (!peerId) return false;
-      const p =
-        activePeerPresence && activePeerPresence.id === peerId
-          ? activePeerPresence
-          : presenceMap[peerId];
-      return isInvestorOnline(p, nowMs);
-    },
-    [presenceMap, activePeerPresence, nowMs],
+    (peerId?: string | null) => isLastMessageOnline(getPeerLastMessageAt(peerId), nowMs),
+    [getPeerLastMessageAt, nowMs],
   );
 
   // Toggle mobile body class so global Mobile Header hides when thread is open
@@ -536,26 +392,6 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
     () => (activeRoomId ? rooms.find((r) => r.id === activeRoomId) || null : null),
     [rooms, activeRoomId],
   );
-
-  // Auto-expire remote typing indicators client-side when their TTL elapses
-  useEffect(() => {
-    if (!myId || rooms.length === 0) return;
-    let earliestUntil = Infinity;
-    for (const room of rooms) {
-      const typers = getActiveTypingMembers(room, myId, nowMs);
-      for (const t of typers) {
-        if (t.untilMs > nowMs && t.untilMs < earliestUntil) {
-          earliestUntil = t.untilMs;
-        }
-      }
-    }
-    if (!Number.isFinite(earliestUntil)) return;
-    const delay = Math.max(200, earliestUntil - nowMs + 120);
-    const timer = setTimeout(() => {
-      setNowMs(Date.now());
-    }, delay);
-    return () => clearTimeout(timer);
-  }, [rooms, myId, nowMs]);
 
   // If the active group/room was deleted by an admin or member removed, close cleanly
   useEffect(() => {
@@ -766,91 +602,6 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
     [myId, investorById, isPeerOnline],
   );
 
-  // Throttled typing publisher / clearer (max ~1 write per 4.5s, never per keystroke)
-  const clearTypingStatus = useCallback(
-    async (roomId: string | null) => {
-      if (typingClearTimerRef.current) {
-        clearTimeout(typingClearTimerRef.current);
-        typingClearTimerRef.current = null;
-      }
-      if (!roomId || !myId) return;
-      const prev = lastTypingWriteRef.current;
-      if (prev.roomId !== roomId || prev.untilMs <= Date.now()) {
-        return;
-      }
-      lastTypingWriteRef.current = { roomId: "", untilMs: 0, sentAtMs: 0 };
-      if (Date.now() < quotaErrorCooldownRef.current) return;
-      try {
-        await updateDoc(doc(db, "investorChats", roomId), {
-          [`typingByMember.${myId}`]: deleteField(),
-        });
-      } catch (err: any) {
-        if (err?.code === "resource-exhausted") {
-          quotaErrorCooldownRef.current = Date.now() + 120000;
-        }
-      }
-    },
-    [myId],
-  );
-
-  const handleDraftChange = useCallback(
-    (nextVal: string) => {
-      setDraftText(nextVal);
-      if (!activeRoomId || !myId || !activeRoom) return;
-
-      if (!nextVal.trim()) {
-        clearTypingStatus(activeRoomId);
-        return;
-      }
-
-      if (typingClearTimerRef.current) {
-        clearTimeout(typingClearTimerRef.current);
-      }
-      typingClearTimerRef.current = setTimeout(() => {
-        clearTypingStatus(activeRoomId);
-      }, 3500);
-
-      const now = Date.now();
-      if (now < quotaErrorCooldownRef.current) return;
-      const prev = lastTypingWriteRef.current;
-      const shouldWrite =
-        prev.roomId !== activeRoomId ||
-        prev.untilMs <= now ||
-        now - prev.sentAtMs >= 4500;
-      if (!shouldWrite) return;
-
-      const untilMs = now + TYPING_TTL_MS;
-      lastTypingWriteRef.current = { roomId: activeRoomId, untilMs, sentAtMs: now };
-      updateDoc(doc(db, "investorChats", activeRoomId), {
-        [`typingByMember.${myId}`]: {
-          name: myName,
-          untilMs,
-        },
-      }).catch((err: any) => {
-        if (err?.code === "resource-exhausted") {
-          quotaErrorCooldownRef.current = Date.now() + 120000;
-        }
-      });
-    },
-    [activeRoomId, activeRoom, myId, myName, clearTypingStatus],
-  );
-
-  // Clear typing status on thread switch or chat tab hide
-  useEffect(() => {
-    const prevRoomId = activeRoomId;
-    return () => {
-      if (prevRoomId) {
-        clearTypingStatus(prevRoomId);
-      }
-    };
-  }, [activeRoomId, clearTypingStatus]);
-
-  useEffect(() => {
-    if (!isActive && activeRoomId) {
-      clearTypingStatus(activeRoomId);
-    }
-  }, [isActive, activeRoomId, clearTypingStatus]);
-
   // Open User Profile Popup when clicking any user's avatar outside or inside chat
   const handleOpenUserProfile = useCallback(
     async (
@@ -976,21 +727,13 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
       };
 
       const hasRoom = Boolean(targetRoomObj || roomExistsHint);
-      if (hasRoom) {
-        roomUpdatePayload[`typingByMember.${myId}`] = deleteField();
-      } else {
+      if (!hasRoom) {
         roomUpdatePayload.id = roomId;
         roomUpdatePayload.type = isGroup ? "group" : "dm";
         roomUpdatePayload.memberIds = dmMemberIds;
         roomUpdatePayload.createdBy = myId;
         roomUpdatePayload.createdAtMs = now;
       }
-
-      if (typingClearTimerRef.current) {
-        clearTimeout(typingClearTimerRef.current);
-        typingClearTimerRef.current = null;
-      }
-      lastTypingWriteRef.current = { roomId: "", untilMs: 0, sentAtMs: 0 };
 
       const batch = writeBatch(db);
       batch.set(doc(db, "investorChats", roomId, "messages", msgId), messagePayload);
@@ -1009,12 +752,11 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
       }
       triggerSelectionHaptic();
       setDraftText("");
-      clearTypingStatus(activeRoomId);
       setPayRecipientId(recipientId || null);
       setPayTargetRoomId(activeRoomId);
       setShowPayModal(true);
     },
-    [myInvestor, activeRoomId, clearTypingStatus, showTempNotice],
+    [myInvestor, activeRoomId, showTempNotice],
   );
 
   const handleSendMessage = async (e?: React.FormEvent) => {
@@ -1470,45 +1212,46 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
         }
       : null);
 
-  // Subscribe to SINGLE presence doc ONLY for currently open DM peer (live 30s flip + Last seen)
   const activeDmPeerId = headerInfo && !headerInfo.isGroup ? headerInfo.peerId : "";
+
+  // Single-shot timer to flip Online -> Last seen at 30s and keep active DM "Last seen Xm ago" fresh (no setInterval)
   useEffect(() => {
-    if (!isActive || !activeDmPeerId || !myId) {
-      setActivePeerPresence(null);
-      return;
-    }
-    const unsub = onSnapshot(
-      doc(db, "investorPresence", activeDmPeerId),
-      (docSnap) => {
-        if (docSnap.exists()) {
-          const data = docSnap.data() as InvestorPresence;
-          const normalized: InvestorPresence = { ...data, id: data.id || docSnap.id };
-          setActivePeerPresence(normalized);
-          setPresenceMap((prev) => ({ ...prev, [activeDmPeerId]: normalized }));
-        } else {
-          setActivePeerPresence(null);
+    if (!isActive || peerLastMessageAtMap.size === 0) return;
+    let nextUpdateAt = Infinity;
+    peerLastMessageAtMap.forEach((tsMs) => {
+      const thirtySecAt = tsMs + ONLINE_MESSAGE_WINDOW_MS;
+      if (thirtySecAt > nowMs && thirtySecAt < nextUpdateAt) {
+        nextUpdateAt = thirtySecAt;
+      }
+    });
+    if (activeDmPeerId) {
+      const peerLastMsgMs = getPeerLastMessageAt(activeDmPeerId);
+      if (
+        peerLastMsgMs > 0 &&
+        nowMs - peerLastMsgMs > ONLINE_MESSAGE_WINDOW_MS &&
+        nowMs - peerLastMsgMs < 60 * 60 * 1000
+      ) {
+        const elapsedMins = Math.floor((nowMs - peerLastMsgMs) / 60000);
+        const nextMinuteAt = peerLastMsgMs + (elapsedMins + 1) * 60000;
+        if (nextMinuteAt > nowMs && nextMinuteAt < nextUpdateAt) {
+          nextUpdateAt = nextMinuteAt;
         }
-      },
-      () => {
-        setActivePeerPresence(null);
-      },
-    );
-    return () => unsub();
-  }, [isActive, activeDmPeerId, myId]);
+      }
+    }
+    if (!Number.isFinite(nextUpdateAt)) return;
+
+    const delay = Math.max(250, nextUpdateAt - nowMs + 120);
+    const timer = setTimeout(() => {
+      setNowMs(Date.now());
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [isActive, peerLastMessageAtMap, activeDmPeerId, getPeerLastMessageAt, nowMs]);
 
   const activeDmPeerLastSeenText = useMemo(() => {
     if (!activeDmPeerId || headerInfo?.isOnline) return "";
-    const p =
-      activePeerPresence && activePeerPresence.id === activeDmPeerId
-        ? activePeerPresence
-        : presenceMap[activeDmPeerId];
-    return p?.lastActiveMs ? formatLastSeen(p.lastActiveMs, nowMs) : "";
-  }, [activeDmPeerId, headerInfo?.isOnline, activePeerPresence, presenceMap, nowMs]);
-
-  const activeTypingMembers = useMemo(
-    () => getActiveTypingMembers(activeRoom, myId, nowMs),
-    [activeRoom, myId, nowMs],
-  );
+    const lastMsgMs = getPeerLastMessageAt(activeDmPeerId);
+    return lastMsgMs ? formatLastSeen(lastMsgMs, nowMs) : "";
+  }, [activeDmPeerId, headerInfo?.isOnline, getPeerLastMessageAt, nowMs]);
 
   const mySenderBalance = useMemo(() => {
     if (!myInvestor) return 0;
@@ -1734,7 +1477,6 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                   const disp = getRoomDisplay(room);
                   const unread = isRoomUnreadForUser(room, myId);
                   const isSelected = activeRoomId === room.id;
-                  const roomTypers = getActiveTypingMembers(room, myId, nowMs);
                   const snippetValid = Boolean(room.lastMessageText);
 
                   return (
@@ -1788,37 +1530,27 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-2 mt-0.5">
-                          {roomTypers.length > 0 ? (
-                            <p className="text-[12px] font-medium text-emerald-600 dark:text-emerald-400 truncate">
-                              {room.type === "group"
-                                ? roomTypers.length === 1
-                                  ? `${roomTypers[0].name.split(" ")[0]} is typing...`
-                                  : `${roomTypers.length} people typing...`
-                                : "typing..."}
-                            </p>
-                          ) : (
-                            <p
-                              className={`text-[12px] truncate ${
-                                unread
-                                  ? "font-semibold text-[#111827] dark:text-white"
-                                  : "text-[#6B7280] dark:text-[#71767B]"
-                              }`}
-                            >
-                              {snippetValid
-                                ? room.type === "group" && room.lastMessageSenderName
-                                  ? `${
-                                      room.lastMessageSenderId === myId
-                                        ? "You"
-                                        : room.lastMessageSenderName.split(" ")[0]
-                                    }: ${room.lastMessageText}`
-                                  : room.lastMessageSenderId === myId
-                                  ? `You: ${room.lastMessageText}`
-                                  : room.lastMessageText
-                                : room.type === "group"
-                                ? `${room.memberIds.length} members · No messages yet`
-                                : "Tap to send a message"}
-                            </p>
-                          )}
+                          <p
+                            className={`text-[12px] truncate ${
+                              unread
+                                ? "font-semibold text-[#111827] dark:text-white"
+                                : "text-[#6B7280] dark:text-[#71767B]"
+                            }`}
+                          >
+                            {snippetValid
+                              ? room.type === "group" && room.lastMessageSenderName
+                                ? `${
+                                    room.lastMessageSenderId === myId
+                                      ? "You"
+                                      : room.lastMessageSenderName.split(" ")[0]
+                                  }: ${room.lastMessageText}`
+                                : room.lastMessageSenderId === myId
+                                ? `You: ${room.lastMessageText}`
+                                : room.lastMessageText
+                              : room.type === "group"
+                              ? `${room.memberIds.length} members · No messages yet`
+                              : "Tap to send a message"}
+                          </p>
                           <div className="flex items-center gap-1.5 shrink-0">
                             {unread && (
                               <span className="w-2.5 h-2.5 rounded-full bg-[#387DFF] dark:bg-[#1D9BF0]" />
@@ -1925,23 +1657,11 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                       </h2>
                       <p className="text-[11px] text-[#6B7280] dark:text-[#71767B] truncate mt-0.5 flex items-center gap-1.5">
                         {headerInfo.isGroup ? (
-                          activeTypingMembers.length > 0 ? (
-                            <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                              {activeTypingMembers.length === 1
-                                ? `${activeTypingMembers[0].name.split(" ")[0]} is typing...`
-                                : `${activeTypingMembers.length} people typing...`}
-                            </span>
-                          ) : (
-                            <span>{activeRoom?.memberIds.length || 1} members · Saved until deleted</span>
-                          )
+                          <span>{activeRoom?.memberIds.length || 1} members · Saved until deleted</span>
                         ) : (
                           <>
                             <span>{headerInfo.subtitle}</span>
-                            {activeTypingMembers.length > 0 ? (
-                              <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                                · typing...
-                              </span>
-                            ) : headerInfo.isOnline ? (
+                            {headerInfo.isOnline ? (
                               <span className="text-emerald-600 dark:text-emerald-400 font-medium">
                                 · Online
                               </span>
@@ -2400,24 +2120,6 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                     );
                   })
                 )}
-                {activeTypingMembers.length > 0 && (
-                  <div className="flex items-center gap-2 pt-1">
-                    <div className="inline-flex items-center gap-2 rounded-2xl rounded-bl-sm px-3.5 py-2 bg-white dark:bg-[#16181C] border border-[#E5E7EB] dark:border-[#2F3336] text-[12px] text-[#6B7280] dark:text-[#9CA3AF]">
-                      <span className="flex items-center gap-1">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:0ms]" />
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:150ms]" />
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:300ms]" />
-                      </span>
-                      <span>
-                        {headerInfo.isGroup
-                          ? activeTypingMembers.length === 1
-                            ? `${activeTypingMembers[0].name.split(" ")[0]} is typing...`
-                            : `${activeTypingMembers.length} investors typing...`
-                          : `${headerInfo.title.split(" ")[0]} is typing...`}
-                      </span>
-                    </div>
-                  </div>
-                )}
                 <div ref={messagesEndRef} />
               </div>
 
@@ -2537,7 +2239,6 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                               type="button"
                               onClick={() => {
                                 setDraftText("");
-                                clearTypingStatus(activeRoomId);
                                 handleOpenDmWithInvestor(matchInv);
                               }}
                               className="px-3 py-1.5 rounded-md bg-[#387DFF] hover:bg-[#2F6CE5] dark:bg-[#1D9BF0] text-white text-[11px] font-medium shrink-0"
@@ -2583,7 +2284,7 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                     ref={composerInputRef}
                     type="text"
                     value={draftText}
-                    onChange={(e) => handleDraftChange(e.target.value)}
+                    onChange={(e) => setDraftText(e.target.value)}
                     placeholder={`Message ${headerInfo.title} or /pay, /id...`}
                     maxLength={1200}
                     className="w-full bg-transparent text-[14px] text-[#111827] dark:text-[#E7E9EA] placeholder-[#9CA3AF] dark:placeholder-[#71767B] outline-none border-none p-0"
@@ -3091,7 +2792,7 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                   const inv = investorById.get(memberId);
                   const memberName = memberId === myId ? `${myName} (You)` : inv?.name || "Investor";
                   const memberCode = inv?.investorId || (memberId === myId ? myCode : "");
-                  const online = memberId === myId ? true : isPeerOnline(memberId);
+                  const online = memberId !== myId && isPeerOnline(memberId);
                   const isMemberAdmin = (
                     activeRoom.adminIds && activeRoom.adminIds.length > 0
                       ? activeRoom.adminIds
@@ -3476,18 +3177,11 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
               profileAddress.city ||
               profileAddress.state),
         );
-        const profilePresence =
-          activePeerPresence && activePeerPresence.id === profileModalInvestorId
-            ? activePeerPresence
-            : presenceMap[profileModalInvestorId];
-        const profileOnline =
-          profileModalInvestorId === myId
-            ? true
-            : isInvestorOnline(profilePresence, nowMs);
+        const profileLastMsgMs =
+          profileModalInvestorId !== myId ? getPeerLastMessageAt(profileModalInvestorId) : 0;
+        const profileOnline = isLastMessageOnline(profileLastMsgMs, nowMs);
         const profileLastSeen =
-          !profileOnline && profilePresence?.lastActiveMs
-            ? formatLastSeen(profilePresence.lastActiveMs, nowMs)
-            : "";
+          !profileOnline && profileLastMsgMs ? formatLastSeen(profileLastMsgMs, nowMs) : "";
 
         return (
           <div

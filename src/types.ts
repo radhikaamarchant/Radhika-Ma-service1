@@ -357,7 +357,6 @@ export interface ChatRoom {
   lastMessageExpiresAtMs?: number;
   lastMessageSeenBy?: string[];
   lastReadAtByMember?: Record<string, number>;
-  typingByMember?: Record<string, { name: string; untilMs: number }>;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -375,11 +374,3 @@ export interface ChatMessage {
   expiresAtMs?: number;
   seenBy: string[];
 }
-
-export interface InvestorPresence {
-  id: string;
-  investorId?: string;
-  isOnline: boolean;
-  lastActiveMs: number;
-}
-
