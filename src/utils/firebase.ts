@@ -13,8 +13,8 @@ console.error = (...args) => {
   originalConsoleError(...args);
 };
 
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from "firebase/firestore";
-import { getAuth, signInAnonymously, onAuthStateChanged, User, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult } from "firebase/auth";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDocFromServer } from "firebase/firestore";
+import { getAuth, onAuthStateChanged, User, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult } from "firebase/auth";
 import firebaseConfig from "../../firebase-applet-config.json";
 
 export const app = initializeApp({
@@ -31,6 +31,70 @@ export const db = initializeFirestore(app, {
 }, (firebaseConfig as any).firestoreDatabaseId);
 
 export const auth = getAuth(app);
+
+export enum OperationType {
+  CREATE = "create",
+  UPDATE = "update",
+  DELETE = "delete",
+  LIST = "list",
+  GET = "get",
+  WRITE = "write",
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error("Firestore Error: ", JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export async function testConnection(): Promise<void> {
+  try {
+    await getDocFromServer(doc(db, "test", "connection"));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("the client is offline")) {
+      console.error("Please check your Firebase configuration.");
+    }
+  }
+}
+
+testConnection();
 
 const provider = new GoogleAuthProvider();
 // Removed spreadsheet scopes
@@ -96,20 +160,9 @@ export const initAuth = (
     console.error("Redirect error", err);
   });
 
-  return onAuthStateChanged(auth, async (user: User | null) => {
-    if (user) {
-       if (onAuthSuccess) onAuthSuccess(user);
-    } else {
-      try {
-        if (!isSigningIn) {
-          isSigningIn = true;
-          await signInAnonymously(auth);
-          isSigningIn = false;
-        }
-      } catch (error) {
-        console.error("Auth error", error);
-        isSigningIn = false;
-      }
+  return onAuthStateChanged(auth, (user: User | null) => {
+    if (user && onAuthSuccess) {
+      onAuthSuccess(user);
     }
   });
 };

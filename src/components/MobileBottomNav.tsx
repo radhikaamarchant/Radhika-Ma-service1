@@ -1,5 +1,5 @@
 import { View } from"../types";
-import { Bookmark, Gavel, User, Briefcase } from"lucide-react";
+import { Bookmark, Gavel, User, Briefcase, Users } from"lucide-react";
 import { useAppContext } from "../utils/AppContext";
 import { triggerSelectionHaptic } from "../utils/haptics";
 
@@ -12,14 +12,29 @@ export default function MobileBottomNav({
   onNavigate,
 }: MobileBottomNavProps) {
   // Mobile only requested buttons
-  const { state } = useAppContext();
-  const navItems = [
-    { id:"data-analysis" as View, label:"Analysis", icon: Bookmark },
-    { id:"businesses" as View, label:"Businesses", icon: Gavel },
-    { id:"investors" as View, label:"Investors", icon: User },
-    { id:"investments" as View, label:"Investments", icon: Briefcase },
-    { id:"admin" as View, label: (state.currentUser?.userId || (state.currentUser?.id === "admin" ? "admin" : "Profile")).toUpperCase(), icon: User },
-  ];
+  const { state, role } = useAppContext();
+  const profileLabel = (state.currentUser?.userId || (state.currentUser?.id === "admin" ? "admin" : "Profile")).toUpperCase();
+  const navItems =
+    role === "BUSINESS_OWNER"
+      ? [
+          { id: "businesses" as View, label: "My Business", icon: Gavel },
+          { id: "investors" as View, label: "My Investor", icon: Users },
+          { id: "admin" as View, label: profileLabel, icon: User },
+        ]
+      : role === "INVESTOR"
+      ? [
+          { id: "data-analysis" as View, label: "Analysis", icon: Bookmark },
+          { id: "investors" as View, label: "Portfolio", icon: User },
+          { id: "investments" as View, label: "Investments", icon: Briefcase },
+          { id: "admin" as View, label: profileLabel, icon: User },
+        ]
+      : [
+          { id: "data-analysis" as View, label: "Analysis", icon: Bookmark },
+          { id: "businesses" as View, label: "Businesses", icon: Gavel },
+          { id: "investors" as View, label: "Investors", icon: User },
+          { id: "investments" as View, label: "Investments", icon: Briefcase },
+          { id: "admin" as View, label: profileLabel, icon: User },
+        ];
   return (
     <>
       {""}

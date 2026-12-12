@@ -346,11 +346,47 @@ body { font-family: var(--font-sans); font-weight: 400; background-color: var(--
 
 /* આ કોડ ફક્ત 768px થી નાની સ્ક્રીન (મોબાઈલ) માટે જ કામ કરશે */
 @media (max-width: 768px) {
+  html, body {
+    height: 100%;
+    overscroll-behavior-y: none;
+    background-color: var(--body-bg);
+  }
+  .mobile-app-shell {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100dvh;
+    overflow: hidden;
+  }
   .mobile-header-safe {
-    padding-top: max(12px, env(safe-area-inset-top, 0px)) !important;
+    /* Keep header content cleanly below iPhone 16 Dynamic Island / iOS 27 top blur zone with zero backdrop blur */
+    padding-top: calc(env(safe-area-inset-top, 0px) + 12px) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  .ios-top-blur-shield {
+    height: env(safe-area-inset-top, 0px);
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    background-color: #ffffff;
+  }
+  body[data-current-view="businesses"]:not(.business-detail-open) .ios-top-blur-shield,
+  body[data-current-view="investors"]:not(.investor-detail-open) .ios-top-blur-shield {
+    background-color: #ececed;
+  }
+  html.dark .ios-top-blur-shield {
+    background-color: #000000 !important;
   }
   .mobile-modal-safe {
-    padding-top: max(16px, env(safe-area-inset-top, 0px)) !important;
+    padding-top: calc(env(safe-area-inset-top, 0px) + 16px) !important;
+  }
+  @media (display-mode: standalone), (display-mode: fullscreen) {
+    html, body, .mobile-app-shell {
+      height: 100vh;
+    }
+    .ios-top-blur-shield {
+      height: max(env(safe-area-inset-top, 0px), 11px);
+    }
   }
   .mobile-safe-pb {
     padding-bottom: max(40px, env(safe-area-inset-bottom, 0px)) !important;
@@ -572,7 +608,7 @@ body[data-current-view="businesses"].business-detail-open .mobile-header-safe {
   border-bottom-color: #E8EDF3 !important;
 }
 html.dark body[data-current-view="businesses"].business-detail-open .mobile-header-safe {
-  background-color: var(--kite-bg) !important;
+  background-color: #000000 !important;
   border-bottom-color: var(--border-color-soft) !important;
 }
 
@@ -605,3 +641,244 @@ html.dark .dark\:text-\[\#4987EE\] {
 html.dark .dark\:border-\[\#4987EE\] {
     border-color: #1D9BF0 !important;
 }
+
+/* Scoped Dual-Theme CRED UPI Payment Sheet Surfaces (Light = Alabaster NeoPop, Dark = Obsidian NeoPop) */
+:root {
+  --cred-shell-bg: linear-gradient(180deg, #FFFFFF 0%, #F7F6F2 100%);
+  --cred-shell-border: rgba(17, 17, 20, 0.12);
+  --cred-shell-shadow: 0 24px 64px rgba(17, 17, 20, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --cred-surface-bg: linear-gradient(180deg, #FFFFFF 0%, #F4F3EE 100%);
+  --cred-surface-border: rgba(17, 17, 20, 0.09);
+  --cred-surface-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 1px 2px rgba(17, 17, 20, 0.04);
+  --cred-recessed-bg: #EFEDE6;
+  --cred-recessed-border: rgba(17, 17, 20, 0.11);
+  --cred-recessed-shadow: inset 0 2px 5px rgba(17, 17, 20, 0.06);
+  --cred-hairline: rgba(17, 17, 20, 0.09);
+  --cred-text-primary: #111114;
+  --cred-text-secondary: #585A63;
+  --cred-text-muted: #767882;
+  --cred-accent: #8A6932;
+  --cred-accent-border: rgba(138, 105, 50, 0.3);
+  --cred-avatar-bg: #EAE7DF;
+  --cred-avatar-border: rgba(17, 17, 20, 0.12);
+  --cred-hover-bg: rgba(17, 17, 20, 0.04);
+  --cred-placeholder: #9A9CA6;
+  --cred-handle: rgba(17, 17, 20, 0.16);
+  --cred-cta-bg: linear-gradient(180deg, #1E1E24 0%, #0E0E12 100%);
+  --cred-cta-hover: linear-gradient(180deg, #27272F 0%, #141419 100%);
+  --cred-cta-text: #FFFFFF;
+  --cred-cta-border: rgba(17, 17, 20, 0.9);
+  --cred-cta-shadow: 0 4px 0 #3E3E48, 0 10px 24px rgba(17, 17, 20, 0.2);
+  --cred-cta-active-shadow: 0 1px 0 #3E3E48, 0 4px 10px rgba(17, 17, 20, 0.16);
+  --cred-cta-disabled-bg: #E5E3DC;
+  --cred-cta-disabled-text: #8D8E96;
+  --cred-cta-disabled-border: rgba(17, 17, 20, 0.07);
+  --cred-sec-bg: #FFFFFF;
+  --cred-sec-text: #18181B;
+  --cred-sec-border: rgba(17, 17, 20, 0.14);
+  --cred-sec-shadow: 0 3px 0 #D8D6CF;
+  --cred-sec-active-shadow: 0 1px 0 #D8D6CF;
+  --cred-chip-bg: #FFFFFF;
+  --cred-chip-text: #1F2026;
+  --cred-chip-border: rgba(17, 17, 20, 0.12);
+  --cred-chip-hover-bg: #F3F1EB;
+  --cred-chip-active-bg: #111114;
+  --cred-chip-active-text: #FFFFFF;
+  --cred-chip-active-border: #111114;
+  --cred-emerald: #059669;
+  --cred-emerald-bg: rgba(5, 150, 105, 0.1);
+  --cred-emerald-border: rgba(5, 150, 105, 0.3);
+  --cred-danger: #DC2626;
+  --cred-danger-bg: rgba(220, 38, 38, 0.08);
+  --cred-danger-border: rgba(220, 38, 38, 0.25);
+}
+
+:root.dark {
+  --cred-shell-bg: linear-gradient(180deg, #121215 0%, #0A0A0C 100%);
+  --cred-shell-border: rgba(255, 255, 255, 0.1);
+  --cred-shell-shadow: 0 30px 90px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --cred-surface-bg: linear-gradient(180deg, #19191D 0%, #131317 100%);
+  --cred-surface-border: rgba(255, 255, 255, 0.08);
+  --cred-surface-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --cred-recessed-bg: #070709;
+  --cred-recessed-border: rgba(255, 255, 255, 0.08);
+  --cred-recessed-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.65);
+  --cred-hairline: rgba(255, 255, 255, 0.08);
+  --cred-text-primary: #F6F5F0;
+  --cred-text-secondary: #8E8E98;
+  --cred-text-muted: #7A7A85;
+  --cred-accent: #E6D5B8;
+  --cred-accent-border: rgba(230, 213, 184, 0.28);
+  --cred-avatar-bg: #222228;
+  --cred-avatar-border: rgba(255, 255, 255, 0.12);
+  --cred-hover-bg: rgba(255, 255, 255, 0.05);
+  --cred-placeholder: #52525B;
+  --cred-handle: rgba(255, 255, 255, 0.16);
+  --cred-cta-bg: linear-gradient(180deg, #FFFFFF 0%, #ECE6DA 100%);
+  --cred-cta-hover: linear-gradient(180deg, #FFFFFF 0%, #F4EFE6 100%);
+  --cred-cta-text: #0B0B0D;
+  --cred-cta-border: rgba(255, 255, 255, 0.9);
+  --cred-cta-shadow: 0 4px 0 #ABA396, 0 12px 28px rgba(0, 0, 0, 0.48);
+  --cred-cta-active-shadow: 0 1px 0 #ABA396, 0 4px 12px rgba(0, 0, 0, 0.4);
+  --cred-cta-disabled-bg: #1B1B20;
+  --cred-cta-disabled-text: #575760;
+  --cred-cta-disabled-border: rgba(255, 255, 255, 0.05);
+  --cred-sec-bg: #18181C;
+  --cred-sec-text: #E8E5DC;
+  --cred-sec-border: rgba(255, 255, 255, 0.12);
+  --cred-sec-shadow: 0 3px 0 #09090B;
+  --cred-sec-active-shadow: 0 1px 0 #09090B;
+  --cred-chip-bg: #17171B;
+  --cred-chip-text: #D4D1C7;
+  --cred-chip-border: rgba(255, 255, 255, 0.09);
+  --cred-chip-hover-bg: #222228;
+  --cred-chip-active-bg: #E6D5B8;
+  --cred-chip-active-text: #0B0B0D;
+  --cred-chip-active-border: #E6D5B8;
+  --cred-emerald: #34D399;
+  --cred-emerald-bg: rgba(16, 185, 129, 0.15);
+  --cred-emerald-border: rgba(52, 211, 153, 0.38);
+  --cred-danger: #F87171;
+  --cred-danger-bg: rgba(239, 68, 68, 0.12);
+  --cred-danger-border: rgba(248, 113, 113, 0.3);
+}
+
+.cred-modal-shell {
+  background: var(--cred-shell-bg) !important;
+  color: var(--cred-text-primary) !important;
+  border: 1px solid var(--cred-shell-border) !important;
+  border-radius: 24px !important;
+  box-shadow: var(--cred-shell-shadow) !important;
+}
+
+.cred-modal-shell .cred-surface {
+  background: var(--cred-surface-bg) !important;
+  border: 1px solid var(--cred-surface-border) !important;
+  box-shadow: var(--cred-surface-shadow) !important;
+}
+
+.cred-modal-shell .cred-recessed {
+  background: var(--cred-recessed-bg) !important;
+  border: 1px solid var(--cred-recessed-border) !important;
+  box-shadow: var(--cred-recessed-shadow) !important;
+}
+
+.cred-modal-shell .cred-hairline {
+  border-color: var(--cred-hairline) !important;
+}
+
+.cred-modal-shell .cred-text-primary { color: var(--cred-text-primary) !important; }
+.cred-modal-shell .cred-text-secondary { color: var(--cred-text-secondary) !important; }
+.cred-modal-shell .cred-text-muted { color: var(--cred-text-muted) !important; }
+.cred-modal-shell .cred-text-accent { color: var(--cred-accent) !important; }
+.cred-modal-shell .cred-text-emerald { color: var(--cred-emerald) !important; }
+.cred-modal-shell .cred-text-danger { color: var(--cred-danger) !important; }
+
+.cred-modal-shell .cred-avatar-fallback {
+  background: var(--cred-avatar-bg) !important;
+  border: 1px solid var(--cred-avatar-border) !important;
+  color: var(--cred-accent) !important;
+}
+
+.cred-modal-shell .cred-row-interactive:hover {
+  background: var(--cred-hover-bg) !important;
+}
+
+.cred-modal-shell .cred-emerald-badge {
+  background: var(--cred-emerald-bg) !important;
+  border: 1px solid var(--cred-emerald-border) !important;
+  color: var(--cred-emerald) !important;
+}
+
+.cred-modal-shell .cred-danger-banner {
+  background: var(--cred-danger-bg) !important;
+  border: 1px solid var(--cred-danger-border) !important;
+  color: var(--cred-danger) !important;
+}
+
+.cred-modal-shell input.cred-clean-input {
+  background-color: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  outline: none !important;
+  color: var(--cred-text-primary) !important;
+  border-radius: 0 !important;
+}
+
+.cred-modal-shell input.cred-clean-input::placeholder {
+  color: var(--cred-placeholder) !important;
+  opacity: 1 !important;
+}
+
+.cred-modal-shell .cred-cta-primary {
+  background: var(--cred-cta-bg) !important;
+  color: var(--cred-cta-text) !important;
+  border: 1px solid var(--cred-cta-border) !important;
+  box-shadow: var(--cred-cta-shadow) !important;
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1), opacity 140ms ease !important;
+}
+
+.cred-modal-shell .cred-cta-primary:hover:not(:disabled) {
+  background: var(--cred-cta-hover) !important;
+}
+
+.cred-modal-shell .cred-cta-primary:active:not(:disabled) {
+  transform: translateY(3px) !important;
+  box-shadow: var(--cred-cta-active-shadow) !important;
+}
+
+.cred-modal-shell .cred-cta-primary:disabled {
+  background: var(--cred-cta-disabled-bg) !important;
+  color: var(--cred-cta-disabled-text) !important;
+  border: 1px solid var(--cred-cta-disabled-border) !important;
+  box-shadow: none !important;
+  cursor: not-allowed !important;
+}
+
+.cred-modal-shell .cred-cta-secondary {
+  background: var(--cred-sec-bg) !important;
+  color: var(--cred-sec-text) !important;
+  border: 1px solid var(--cred-sec-border) !important;
+  box-shadow: var(--cred-sec-shadow) !important;
+}
+
+.cred-modal-shell .cred-cta-secondary:active {
+  transform: translateY(2px) !important;
+  box-shadow: var(--cred-sec-active-shadow) !important;
+}
+
+.cred-modal-shell .cred-chip {
+  background: var(--cred-chip-bg) !important;
+  color: var(--cred-chip-text) !important;
+  border: 1px solid var(--cred-chip-border) !important;
+  transition: all 140ms cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+.cred-modal-shell .cred-chip:hover:not(:disabled) {
+  background: var(--cred-chip-hover-bg) !important;
+  border-color: var(--cred-accent-border) !important;
+  color: var(--cred-text-primary) !important;
+}
+
+.cred-modal-shell .cred-chip-active {
+  background: var(--cred-chip-active-bg) !important;
+  color: var(--cred-chip-active-text) !important;
+  border-color: var(--cred-chip-active-border) !important;
+}
+
+@keyframes credRingPulse {
+  0%, 100% {
+    transform: scale(0.96);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 0.9;
+  }
+}
+
+.cred-ring-pulse {
+  animation: credRingPulse 1.3s ease-in-out infinite;
+}
+
+

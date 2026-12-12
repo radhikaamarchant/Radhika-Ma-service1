@@ -6,7 +6,9 @@
 import { useState, useEffect, useLayoutEffect, useRef } from"react";
 import { AppProvider } from "./utils/AppContext";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
-import { View } from"./types";
+import { AppUser, View } from"./types";
+import { getDefaultViewForRole, hasDualRoleAccess, isAdminUser, isViewAllowedForRole, normalizeAdminAccountUser, normalizeUserRole } from "./utils/roleAccess";
+import { clearRoleSession, getSavedRoleSession, saveRoleSession } from "./utils/authLogin";
 import TopNav from"./components/TopNav";
 import BusinessSidebar from"./components/BusinessSidebar";
 import MobileBottomNav from"./components/MobileBottomNav";
@@ -15,6 +17,7 @@ import DataAnalysis from"./pages/DataAnalysis";
 import Businesses from"./pages/Businesses";
 import Investors from"./pages/Investors";
 import Investments from"./pages/Investments";
+import Banking from"./pages/Banking";
 import AdminPage from"./pages/AdminPage";
 import { Menu, X, WifiOff, Sun, Moon, Laptop } from"lucide-react";
 import { useTheme } from"./utils/ThemeContext";
@@ -91,18 +94,60 @@ function ThemeToggleButton() {
 }
 
 function MainLayout() {
+  const { state, role, dispatch } = useAppContext();
+  const effectiveRole = role || normalizeUserRole(state.currentUser);
+  const isDualRole = hasDualRoleAccess(state.currentUser);
   const [currentView, setCurrentView] = useState<View>(() => {
-    if (typeof window !== 'undefined' && window.innerWidth < 768) {
-      return "data-analysis";
-    }
-    return "dashboard";
+    const isMob = typeof window !== 'undefined' && window.innerWidth < 768;
+    return getDefaultViewForRole(effectiveRole, isMob);
   });
+
+  useEffect(() => {
+    const isMob = typeof window !== 'undefined' && window.innerWidth < 768;
+    if (!isViewAllowedForRole(currentView, effectiveRole)) {
+      setCurrentView(getDefaultViewForRole(effectiveRole, isMob));
+    }
+  }, [effectiveRole, currentView]);
+
+  useEffect(() => {
+    const handleMobileTradeNavigate = () => {
+      if (isViewAllowedForRole("investments", effectiveRole)) {
+        setCurrentView("investments");
+      }
+    };
+    window.addEventListener("mobileNavigateToInvestments", handleMobileTradeNavigate);
+    return () => window.removeEventListener("mobileNavigateToInvestments", handleMobileTradeNavigate);
+  }, [effectiveRole]);
+
+  const { isDark } = useTheme();
 
   useEffect(() => {
     document.body.setAttribute("data-current-view", currentView);
   }, [currentView]);
 
-  const { state, dispatch } = useAppContext();
+  // Keep mobile root background and theme-color strictly synced with solid header color to prevent iOS 27 top blur sampling mismatch
+  useEffect(() => {
+    const syncMobileTopColor = () => {
+      if (window.innerWidth > 768) return;
+      const topColor = isDark
+        ? "#000000"
+        : currentView === "businesses" || currentView === "investors"
+        ? "#ececed"
+        : "#FFFFFF";
+      document.documentElement.style.backgroundColor = topColor;
+      document.body.style.backgroundColor = topColor;
+      const meta =
+        document.getElementById("app-theme-color") ||
+        document.querySelector('meta[name="theme-color"]');
+      if (meta) {
+        meta.setAttribute("content", topColor);
+      }
+    };
+
+    syncMobileTopColor();
+    window.addEventListener("resize", syncMobileTopColor);
+    return () => window.removeEventListener("resize", syncMobileTopColor);
+  }, [currentView, isDark]);
 
   // Keyboard Shortcuts Mapping
   useKeyboardShortcuts({
@@ -122,6 +167,7 @@ function MainLayout() {
   const mainRef = useRef<HTMLElement | null>(null);
 
   const handleNavigate = (newView: View) => {
+    if (!isViewAllowedForRole(newView, effectiveRole)) return;
     if (!mainRef.current) mainRef.current = document.querySelector("main");
     if (mainRef.current) {
       scrollPositions.current[currentView] = mainRef.current.scrollTop;
@@ -150,6 +196,8 @@ function MainLayout() {
         return <Investors />;
       case"investments":
         return <Investments />;
+      case"banking":
+        return <Banking />;
       case"admin":
         return <AdminPage />;
       default:
@@ -158,13 +206,25 @@ function MainLayout() {
   };
 
   return (
-    <div className="h-screen bg-gray-100 dark:bg-kite-bg dark:md:bg-[#000000] text-kite-text flex flex-col overflow-hidden font-sans">
+    <div className="mobile-app-shell h-screen bg-white dark:bg-[#000000] text-kite-text flex flex-col overflow-hidden font-sans">
       <div className="w-full h-full flex flex-col bg-white dark:bg-kite-bg dark:md:bg-[#000000] relative overflow-hidden">
         <TopNav currentView={currentView} onNavigate={handleNavigate} />
 
-        {/* Mobile Header - Kite Style */}
-        <div 
-          className={`md:hidden flex items-center justify-between px-4 pb-3 ${currentView === "businesses" ? "bg-[#ececed]" : currentView === "investors" ? "bg-[#ececed]" : "bg-white"} border-b shrink-0 z-40 fixed top-0 left-0 right-0 mobile-header-safe ${(currentView === "data-analysis" || currentView === "businesses" || currentView === "investors") ? "dark:bg-[#000000] dark:border-transparent " + (currentView === "businesses" ? "border-transparent" : currentView === "investors" ? "border-transparent" : "border-kite-border-soft") : "dark:bg-kite-bg border-kite-border-soft"}`}
+        {/* Solid top safe-area shield for iPhone 16 / iOS 27 to prevent top progressive blur */}
+        <div
+          className="md:hidden fixed top-0 left-0 right-0 z-[45] pointer-events-none ios-top-blur-shield"
+          aria-hidden="true"
+        />
+
+        {/* Mobile Header - 100% Solid Opaque (No Blur) */}
+        <header
+          className={`md:hidden flex items-center justify-between px-4 pb-3 border-b shrink-0 z-40 fixed top-0 left-0 right-0 mobile-header-safe ${
+            currentView === "businesses" || currentView === "investors"
+              ? "bg-[#ececed] dark:bg-[#000000] border-transparent dark:border-transparent"
+              : currentView === "data-analysis"
+              ? "bg-white dark:bg-[#000000] border-kite-border-soft dark:border-transparent"
+              : "bg-white dark:bg-[#000000] border-kite-border-soft dark:border-kite-border-soft"
+          }`}
         >
           <div
             className="flex flex-col cursor-pointer"
@@ -173,11 +233,49 @@ function MainLayout() {
             <Logo />
           </div>
 
-          <ThemeToggleButton />
-        </div>
-        
-        {/* Spacer for fixed header */}
-        <div 
+          <div className="flex items-center gap-2.5">
+            {isDualRole && (
+              <div className="flex items-center p-0.5 rounded-sm border border-kite-border bg-white/80 dark:bg-kite-surface">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (effectiveRole !== "BUSINESS_OWNER") {
+                      dispatch({ type: "SWITCH_ROLE_MODE", payload: "BUSINESS_OWNER" });
+                      setCurrentView("businesses");
+                    }
+                  }}
+                  className={`px-2 py-0.5 text-[11px] font-medium rounded-[2px] transition-colors ${
+                    effectiveRole === "BUSINESS_OWNER"
+                      ? "bg-kite-blue text-white"
+                      : "text-kite-text-light"
+                  }`}
+                >
+                  Business
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (effectiveRole !== "INVESTOR") {
+                      dispatch({ type: "SWITCH_ROLE_MODE", payload: "INVESTOR" });
+                      setCurrentView("investors");
+                    }
+                  }}
+                  className={`px-2 py-0.5 text-[11px] font-medium rounded-[2px] transition-colors ${
+                    effectiveRole === "INVESTOR"
+                      ? "bg-kite-blue text-white"
+                      : "text-kite-text-light"
+                  }`}
+                >
+                  Investor
+                </button>
+              </div>
+            )}
+            <ThemeToggleButton />
+          </div>
+        </header>
+
+        {/* Spacer outside scroll container so scrolling content never passes behind the top bar or iPhone 16 Dynamic Island */}
+        <div
           className="md:hidden flex items-center justify-between px-4 pb-3 opacity-0 pointer-events-none shrink-0 mobile-header-safe"
           aria-hidden="true"
         >
@@ -188,48 +286,74 @@ function MainLayout() {
         </div>
 
         <div className="flex-1 flex overflow-hidden relative">
-          {/* Desktop Sidebar (Marketwatch) */}
-          <div className="hidden md:flex flex-col bg-white dark:bg-kite-bg shrink-0 w-[320px] lg:w-[410px] max-w-[45vw] border-r border-kite-border z-[100] sidebar-container">
-            <BusinessSidebar />
-          </div>
+          {/* Desktop Sidebar (Marketwatch - Admin, Business Owner & Investor) */}
+          {(effectiveRole === "ADMIN" || effectiveRole === "BUSINESS_OWNER" || effectiveRole === "INVESTOR") && (
+            <div className="hidden md:flex flex-col bg-white dark:bg-kite-bg shrink-0 w-[320px] lg:w-[410px] max-w-[45vw] border-r border-kite-border z-[100] sidebar-container">
+              <BusinessSidebar />
+            </div>
+          )}
 
           {/* Main Content */}
           <main className="flex-1 w-full min-w-0 overflow-y-auto overflow-x-hidden flex flex-col bg-white dark:bg-kite-bg text-kite-text relative main-container">
             <div className="w-full px-0 py-0 pb-20 md:px-0 md:py-0 md:pb-8 lg:px-0 lg:py-0">
+              {effectiveRole === "ADMIN" && (
+                <div
+                  style={{ display: currentView === "dashboard" ? "block" : "none" }}
+                >
+                  <Dashboard />
+                </div>
+              )}
+              {(effectiveRole === "ADMIN" || effectiveRole === "INVESTOR") && (
+                <div
+                  key={`da_${effectiveRole || "guest"}`}
+                  style={{
+                    display: currentView === "data-analysis" ? "block" : "none",
+                  }}
+                >
+                  <DataAnalysis onNavigate={handleNavigate} />
+                </div>
+              )}
+              {(effectiveRole === "ADMIN" || effectiveRole === "BUSINESS_OWNER") && (
+                <div
+                  key={`biz_${effectiveRole || "guest"}`}
+                  style={{ display: currentView ==="businesses" ?"block" :"none" }}
+                >
+                  <Businesses />
+                </div>
+              )}
+              {(effectiveRole === "ADMIN" || effectiveRole === "BUSINESS_OWNER" || effectiveRole === "INVESTOR") && (
+                <div
+                  key={`inv_${effectiveRole || "guest"}`}
+                  style={{ display: currentView ==="investors" ?"block" :"none" }}
+                >
+                  <Investors />
+                </div>
+              )}
+              {(effectiveRole === "ADMIN" || effectiveRole === "INVESTOR") && (
+                <div
+                  key={`invmt_${effectiveRole || "guest"}`}
+                  style={{
+                    display: currentView ==="investments" ?"block" :"none",
+                  }}
+                >
+                  <Investments />
+                </div>
+              )}
+              {effectiveRole === "ADMIN" && (
+                <div
+                  style={{ display: currentView === "banking" ? "block" : "none" }}
+                >
+                  <Banking />
+                </div>
+              )}
               <div
-                style={{ display: currentView === "dashboard" ? "block" : "none" }}
+                key={`admin_${effectiveRole || "guest"}`}
+                style={{ display: currentView ==="admin" ?"block" :"none" }}
               >
-              <Dashboard />
+                <AdminPage onNavigate={handleNavigate} />
+              </div>
             </div>
-          <div
-            style={{
-              display: currentView ==="data-analysis" ?"block" :"none",
-            }}
-          >
-            <DataAnalysis onNavigate={handleNavigate} />
-          </div>
-          <div
-            style={{ display: currentView ==="businesses" ?"block" :"none" }}
-          >
-            <Businesses />
-          </div>
-          <div
-            style={{ display: currentView ==="investors" ?"block" :"none" }}
-          >
-            <Investors />
-          </div>
-          <div
-            style={{
-              display: currentView ==="investments" ?"block" :"none",
-            }}
-          >
-            <Investments />
-          </div>
-          <div style={{ display: currentView ==="admin" ?"block" :"none" }}>
-            <AdminPage />
-          </div>
-        </div>
-      </main>
+          </main>
         </div>
       </div>
 
@@ -289,19 +413,29 @@ function AuthWrapper() {
     const now = Date.now();
     const twentyFourHours = 24 * 60 * 60 * 1000;
     
+    if (!savedUserId) {
+      clearRoleSession();
+      return;
+    }
+
     if (savedUserId === "admin" && !state.currentUser) {
        if (isDesktop && (!lastLoginTime || now - parseInt(lastLoginTime) > twentyFourHours)) {
           // Do not auto-login
        } else {
           dispatch({ type: "SET_CURRENT_USER", payload: { id: "admin", userId: "admin", name: "Admin", email: "admin@app", role: "CEO" } as any });
        }
+    } else if (!state.currentUser) {
+      const savedRoleSession = getSavedRoleSession();
+      if (savedRoleSession && savedRoleSession.id === savedUserId) {
+        dispatch({ type: "SET_CURRENT_USER", payload: savedRoleSession });
+      }
     }
   }, []);
 
 
-  // Inactivity Tax Processor
+  // Inactivity Tax Processor (Admin-only global job)
   useEffect(() => {
-    if (state.loading || !state.usersLoaded || !state.settings?.inactivityTax?.enabled) return;
+    if (state.loading || !state.usersLoaded || !state.settings?.inactivityTax?.enabled || !isAdminUser(state.currentUser)) return;
 
     const interval = setInterval(() => {
       const now = Date.now();
@@ -319,7 +453,9 @@ function AuthWrapper() {
       if (taxAmount <= 0) return;
 
       let taxApplied = false;
-      let newFundHistoryAdditions = [];
+      const nextLastProcessedMap: Record<string, number> = {
+        ...(taxConfig.lastProcessedMap || {}),
+      };
 
       state.investors.forEach(investor => {
         // Find if investor has any active investments
@@ -327,7 +463,11 @@ function AuthWrapper() {
         
         if (!hasActiveInvestments) {
           // Check last processed
-          const lastProcessed = taxConfig.lastProcessedMap?.[investor.id] || investor.createdAt || now;
+          const lastProcessed =
+            nextLastProcessedMap[investor.id] ||
+            (investor as any).createdAt ||
+            investor.joinDate ||
+            now;
           if (now - lastProcessed >= durationMs) {
             // Apply tax
             taxApplied = true;
@@ -349,22 +489,26 @@ function AuthWrapper() {
             };
             dispatch({ type: "UPDATE_INVESTOR", payload: updatedInvestor });
 
-            // Ensure lastProcessedMap is updated
-            if (!taxConfig.lastProcessedMap) taxConfig.lastProcessedMap = {};
-            taxConfig.lastProcessedMap[investor.id] = now;
-            
-            // Note: we can also create an admin receipt, but the balance will just automatically reflect it if we logic it right, or we can explicitly add to admin
+            nextLastProcessedMap[investor.id] = now;
           }
-        } else {
-          // Reset last processed if they have investments? Actually just update to now so they get a full window when they withdraw
-          if (!taxConfig.lastProcessedMap) taxConfig.lastProcessedMap = {};
-          taxConfig.lastProcessedMap[investor.id] = now;
-          taxApplied = true; // Just to trigger settings update for the map
+        } else if (!nextLastProcessedMap[investor.id]) {
+          // Initialize timestamp once so investors with active investments get a full window when they withdraw
+          nextLastProcessedMap[investor.id] = now;
+          taxApplied = true;
         }
       });
 
-      if (taxApplied) {
-        dispatch({ type: "UPDATE_SETTINGS", payload: { ...state.settings, inactivityTax: taxConfig } });
+      if (taxApplied && state.settings) {
+        dispatch({
+          type: "UPDATE_SETTINGS",
+          payload: {
+            ...state.settings,
+            inactivityTax: {
+              ...taxConfig,
+              lastProcessedMap: nextLastProcessedMap,
+            },
+          },
+        });
       }
 
     }, 60000); // Check every minute
@@ -376,21 +520,33 @@ function AuthWrapper() {
     if (!state.loading && state.usersLoaded) {
        const savedUserId = localStorage.getItem("loggedInUserId");
        const lastLoginTime = localStorage.getItem("lastLoginTime");
-       if (savedUserId && savedUserId !== "admin") {
-         const user = state.users.find(u => u.id === savedUserId || u.userId === savedUserId);
+       const savedRoleSession = getSavedRoleSession();
+       if (!savedUserId) {
+         clearRoleSession();
+       } else if (savedRoleSession && savedRoleSession.id === savedUserId) {
+         if (!state.currentUser || state.currentUser.id !== savedRoleSession.id) {
+           dispatch({ type: "SET_CURRENT_USER", payload: savedRoleSession });
+         }
+       } else if (savedUserId && savedUserId !== "admin") {
+         const cleanSavedId = savedUserId.trim().toLowerCase();
+         const user = state.users.find(
+           u =>
+             String(u.id || "").trim().toLowerCase() === cleanSavedId ||
+             String(u.userId || "").trim().toLowerCase() === cleanSavedId
+         );
          if (user) {
+           const normalizedUser = normalizeAdminAccountUser(user);
            const isDesktop = window.innerWidth >= 768;
            const now = Date.now();
            const twentyFourHours = 24 * 60 * 60 * 1000;
            
-           if (isDesktop && (!lastLoginTime || now - parseInt(lastLoginTime) > twentyFourHours)) {
+           if (isDesktop && (!lastLoginTime || now - parseInt(lastLoginTime) > twentyFourHours) && isAdminUser(normalizedUser)) {
               // Needs 2FA. Do not auto login. Let Login page handle it.
-           } else {
-             dispatch({ type: "SET_CURRENT_USER", payload: user });
+           } else if (!state.currentUser || state.currentUser.id !== normalizedUser.id) {
+             dispatch({ type: "SET_CURRENT_USER", payload: normalizedUser });
            }
          } else {
-           localStorage.removeItem("loggedInUserId");
-           localStorage.removeItem("lastLoginTime");
+           clearRoleSession();
            if (state.currentUser && state.currentUser.id !== "admin") {
              dispatch({ type: "SET_CURRENT_USER", payload: null });
            }
@@ -412,14 +568,30 @@ function AuthWrapper() {
     }
   }, [state.loading, state.usersLoaded, state.users]);
 
-  const handleLogin = (userId: string) => {
+  const handleLogin = (userId: string, resolvedUser?: AppUser) => {
     localStorage.setItem("loggedInUserId", userId);
     localStorage.setItem("lastLoginTime", Date.now().toString());
     if (userId === "admin") {
+      try { localStorage.removeItem("loggedInRoleSession"); } catch {}
       dispatch({ type: "SET_CURRENT_USER", payload: { id: "admin", userId: "admin", name: "Admin", email: "admin@app", role: "CEO" } as any });
+    } else if (userId.startsWith("biz_") || userId.startsWith("inv_")) {
+      if (resolvedUser) {
+        saveRoleSession(resolvedUser);
+        dispatch({ type: "SET_CURRENT_USER", payload: resolvedUser });
+      }
     } else {
-      const user = state.users.find(u => u.id === userId || u.userId === userId);
-      if (user) dispatch({ type: "SET_CURRENT_USER", payload: user });
+      try { localStorage.removeItem("loggedInRoleSession"); } catch {}
+      const cleanId = userId.trim().toLowerCase();
+      const matched =
+        resolvedUser ||
+        state.users.find(
+          u =>
+            String(u.id || "").trim().toLowerCase() === cleanId ||
+            String(u.userId || "").trim().toLowerCase() === cleanId
+        );
+      if (matched) {
+        dispatch({ type: "SET_CURRENT_USER", payload: normalizeAdminAccountUser(matched) });
+      }
     }
   };
 

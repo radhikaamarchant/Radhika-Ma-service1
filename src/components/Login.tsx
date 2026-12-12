@@ -3,10 +3,12 @@ import { useAppContext } from "../utils/AppContext";
 import { Logo } from "./Logo";
 import { Eye, EyeOff, ArrowLeft, User, CheckCircle2, LogIn, Loader2 } from "lucide-react";
 import { DesktopLogin } from "./DesktopLogin";
+import { authenticatePortalLogin } from "../utils/authLogin";
+import { AppUser } from "../types";
 
 type Step = 'welcome' | 'login' | 'signup_email' | 'signup_name' | 'signup_password' | 'signup_photo' | 'signup_success' | 'forgot_password';
 
-export default function Login({ onLogin }: { onLogin: (userId: string) => void }) {
+export default function Login({ onLogin }: { onLogin: (userId: string, resolvedUser?: AppUser) => void }) {
   const [isDesktop, setIsDesktop] = React.useState(window.innerWidth >= 768);
   React.useEffect(() => {
     const handleResize = () => setIsDesktop(window.innerWidth >= 768);
@@ -70,7 +72,7 @@ export default function Login({ onLogin }: { onLogin: (userId: string) => void }
         email: email,
         password: password,
         photoUrl: photoUrl,
-        role: "INVESTOR" as any,
+        role: "ADMIN" as const,
       };
               
       await dispatch({
@@ -90,20 +92,29 @@ export default function Login({ onLogin }: { onLogin: (userId: string) => void }
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError("");
     setIsLoading(true);
     try {
-      const user = state.users.find(u => 
-        (u.userId === loginId || u.email === loginId || u.id === loginId) && 
-        u.password === loginPassword
-      );
-      
-      if (user) {
-        onLogin(user.id);
-      } else if (loginId.toLowerCase() === "admin" && loginPassword === "admin") {
+      const result = await authenticatePortalLogin({
+        identifier: loginId,
+        secret: loginPassword,
+        users: state.users,
+      });
+
+      if (result.kind === "admin") {
         onLogin("admin");
+      } else if (
+        result.kind === "user_account" ||
+        result.kind === "business_owner" ||
+        result.kind === "investor"
+      ) {
+        onLogin(result.userId, result.user);
       } else {
-        setError("Invalid User ID or Password");
+        setError("Invalid ID or Bank IFSC Code");
       }
+    } catch (err) {
+      console.error("Login error:", err);
+      setError("Unable to verify login. Please try again.");
     } finally {
       setIsLoading(false);
     }
@@ -336,7 +347,7 @@ export default function Login({ onLogin }: { onLogin: (userId: string) => void }
               <div className="relative">
                 <input
                   type="text"
-                  placeholder="Email or User ID"
+                  placeholder="User ID / ID Number"
                   className="w-full border border-[#e0e0e0] rounded py-3.5 px-4 text-[16px] !text-black dark:!text-black bg-white dark:bg-white focus:border-[#4184f3] focus:outline-none transition-colors"
                   value={loginId}
                   onChange={(e) => { setLoginId(e.target.value); setError(""); }}
@@ -349,7 +360,7 @@ export default function Login({ onLogin }: { onLogin: (userId: string) => void }
               <div className="relative">
                 <input
                   type={showPassword ? "text" : "password"}
-                  placeholder="Password"
+                  placeholder="Password / Bank IFSC Code"
                   className="w-full border border-[#e0e0e0] rounded py-3.5 px-4 pr-12 text-[16px] !text-black dark:!text-black bg-white dark:bg-white focus:border-[#4184f3] focus:outline-none transition-colors"
                   value={loginPassword}
                   onChange={(e) => { setLoginPassword(e.target.value); setError(""); }}
@@ -364,8 +375,6 @@ export default function Login({ onLogin }: { onLogin: (userId: string) => void }
                 </button>
               </div>
 
-              {error && <div className="text-[#DF514C] dark:text-[#E25F5B] text-[13px]">{error}</div>}
-
               <button
                 type="submit"
                 disabled={isLoading}
@@ -373,6 +382,8 @@ export default function Login({ onLogin }: { onLogin: (userId: string) => void }
               >
                 {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : "LOGIN"}
               </button>
+
+              {error && <div role="alert" className="text-[#DF514C] dark:text-[#E25F5B] text-[13px] font-medium text-center pt-1">{error}</div>}
             </form>
 
             <div className="text-center mt-8">

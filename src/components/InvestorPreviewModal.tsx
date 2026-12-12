@@ -87,8 +87,34 @@ export default function InvestorPreviewModal({
               </div>
             </div>
           )}
+
+          {investor.bankDetails && (
+            <div className="mb-6 pt-5 border-t border-kite-border">
+              <h3 className="text-[10px] md:text-[11px] font-medium text-kite-text-light uppercase tracking-wider mb-3">
+                Bank Details
+              </h3>
+              <div className="grid grid-cols-2 gap-3 text-[12px] md:text-[13px]">
+                <div>
+                  <span className="text-[10px] text-kite-text-light uppercase block">Bank Name</span>
+                  <span className="font-medium text-kite-text">{investor.bankDetails.bankName || "-"}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-kite-text-light uppercase block">Account No.</span>
+                  <span className="font-mono font-medium text-kite-text">{investor.bankDetails.accountNumber || "-"}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-kite-text-light uppercase block">IFSC Code</span>
+                  <span className="font-mono font-medium text-kite-text">{investor.bankDetails.ifscCode || "-"}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-kite-text-light uppercase block">Holder Name</span>
+                  <span className="font-medium text-kite-text uppercase">{investor.bankDetails.accountHolderName || "-"}</span>
+                </div>
+              </div>
+            </div>
+          )}
           
-          <div className="grid grid-cols-2 gap-4 mt-8 pt-6 border-t border-kite-border">
+          <div className="grid grid-cols-2 gap-4 mt-6 pt-6 border-t border-kite-border">
             <div className="bg-kite-bg dark:bg-kite-surface p-4 rounded-sm border border-kite-border">
               <h3 className="text-[10px] md:text-[11px] font-medium text-kite-text-light uppercase tracking-wider mb-1">Available Balance</h3>
               <p className={"text-[15px] md:text-[17px] font-medium " + ((() => {
@@ -119,7 +145,11 @@ export default function InvestorPreviewModal({
               <p className="text-[15px] md:text-[17px] font-medium text-kite-text">
                 {(() => {
                   const activeInvs = investments.filter(
-                    (inv) => inv.investorId === investor.id && inv.status !== "completed"
+                    (inv) =>
+                      (inv.investorId === investor.id ||
+                        (investor.investorId &&
+                          String(inv.investorId).trim() === String(investor.investorId).trim())) &&
+                      inv.status !== "completed"
                   );
                   let totalAmountInvested = activeInvs.reduce((sum, inv) => sum + inv.amount, 0);
                   

@@ -97,7 +97,16 @@ const formatCompactINRDesktop = (number: number): string => {
 };
 
 export default function DataAnalysis({ onNavigate }: {onNavigate?: (view: any) => void;}) {
-  const { state } = useAppContext();
+  const { state, role } = useAppContext();
+  const isInvestor = role === "INVESTOR";
+  const watchlistPriceMap = useMemo(
+    () => new Map(state.marketWatchlist.map((w) => [w.id, w.displayAmount])),
+    [state.marketWatchlist]
+  );
+  const getMarketPrice = (b: Business) => {
+    const wlPrice = watchlistPriceMap.get(b.id);
+    return wlPrice !== undefined ? wlPrice : getCurrentMarketPrice(b, state.investments);
+  };
   const { marketState } = useMarketSimulation();
   const timeCtx = getMarketTimeContext(state.settings);
   const isMarketOpen = timeCtx.isOpen;
@@ -202,7 +211,7 @@ export default function DataAnalysis({ onNavigate }: {onNavigate?: (view: any) =
   [...businessesWithStats].
   filter((b) =>
     b.name.toLowerCase().includes(deferredSearchTerm.toLowerCase()) ||
-    b.ownerName.toLowerCase().includes(deferredSearchTerm.toLowerCase())
+    (b.ownerName || "").toLowerCase().includes(deferredSearchTerm.toLowerCase())
   ).
   sort((a, b) => {
     if (sortBy === "investment") {
@@ -931,13 +940,16 @@ export default function DataAnalysis({ onNavigate }: {onNavigate?: (view: any) =
   
 
   const renderedSearchList = useMemo(() => {
+    const term = deferredSearchTerm.toLowerCase();
     return businessesWithStats.
     filter((b) =>
-    b.name.toLowerCase().includes(deferredSearchTerm.toLowerCase()) ||
-    b.ownerName.toLowerCase().includes(deferredSearchTerm.toLowerCase())
+    b.name.toLowerCase().includes(term) ||
+    (b.shortName || "").toLowerCase().includes(term) ||
+    (b.ownerName || "").toLowerCase().includes(term) ||
+    (b.businessId || "").toLowerCase().includes(term)
     ).
     map((b) => {
-      const currentPrice = getCurrentMarketPrice(b, state.investments);
+      const currentPrice = getMarketPrice(b);
       const originalPrice = b.triggerAmount || 100;
       const absoluteDiff = currentPrice - originalPrice;
       const percentageChange = b.overallTrend;
@@ -948,7 +960,12 @@ export default function DataAnalysis({ onNavigate }: {onNavigate?: (view: any) =
           key={b.id}
           onClick={() => {
             if (isDesktop) {
-              setPremiumBusiness(b);
+              if (isInvestor) {
+                setAddModalBusinessId(b.id);
+                setShowAddModal(true);
+              } else {
+                setPremiumBusiness(b);
+              }
             } else if (onNavigate) {
               sessionStorage.setItem("mobileAddInvestmentBusinessId", b.id);
               window.dispatchEvent(new Event("mobileNavigateToInvestments"));
@@ -959,12 +976,12 @@ export default function DataAnalysis({ onNavigate }: {onNavigate?: (view: any) =
           
                 <div className="flex flex-col items-start gap-[4px]">
                   <span className="font-medium text-[13px] text-kite-text">{b.shortName ? b.shortName.toUpperCase() : b.name.toUpperCase()}</span>
-                  <span className="text-[10px] text-kite-text/60 uppercase tracking-wider">{b.ownerName}</span>
+                  <span className="text-[10px] text-kite-text/60 uppercase tracking-wider">{b.ownerName || b.businessId || ""}</span>
                 </div>
                 <div className="flex flex-col items-end text-right gap-[4px]">
                   <div className="font-medium text-[13px]">
                     {b.triggerAmount ?
-              <LiveMobileValue baseAmount={getCurrentMarketPrice(b, state.investments)} isOpen={isMarketOpen} isUp={isUp} baseColorClass={trendColor} /> :
+              <LiveMobileValue baseAmount={currentPrice} isOpen={isMarketOpen} isUp={isUp} baseColorClass={trendColor} /> :
 
               <span className={trendColor}>-</span>
               }
@@ -976,7 +993,7 @@ export default function DataAnalysis({ onNavigate }: {onNavigate?: (view: any) =
               </div>);
 
     });
-  }, [businessesWithStats, deferredSearchTerm, isDesktop, onNavigate, state.investments, premiumBusiness]);
+  }, [businessesWithStats, deferredSearchTerm, isDesktop, isInvestor, onNavigate, state.investments, state.marketWatchlist, premiumBusiness]);
 
   return (
     <>
@@ -1158,7 +1175,8 @@ export default function DataAnalysis({ onNavigate }: {onNavigate?: (view: any) =
           setShowAddModal(false);
           setAddModalBusinessId("");
         }}
-        initialBusinessId={addModalBusinessId} />
+        initialBusinessId={addModalBusinessId}
+        initialInvestorId={isInvestor ? state.investors[0]?.id : undefined} />
 
       }
     </>);

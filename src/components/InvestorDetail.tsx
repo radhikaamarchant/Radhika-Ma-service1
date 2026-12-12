@@ -6,6 +6,7 @@ import BioMentionEditor from './BioMentionEditor';
 import BioRenderer from './BioRenderer';
 import InvestorPreviewModal from './InvestorPreviewModal';
 import BusinessPreviewModal from './BusinessPreviewModal';
+import InvestorTransferModal from './InvestorTransferModal';
 import { Investor, Investment, Business } from "../types";
 import { formatINR } from "../utils/mockData";
 import { LivePortfolioDetail } from "./LivePortfolioDetail";
@@ -185,7 +186,9 @@ export default function InvestorDetail({
   onWithdraw,
   onBuyClick,
 }: InvestorDetailProps) {
-  const { state, dispatch } = useAppContext();
+  const { state, role, dispatch } = useAppContext();
+  const isInvestor = role === "INVESTOR";
+  const isBizOwner = role === "BUSINESS_OWNER";
   const { marketState } = useMarketSimulation();
   
   useEffect(() => {
@@ -194,9 +197,13 @@ export default function InvestorDetail({
   }, []);
 
   const investor = state.investors.find((i) => i.id === investorId);
-  if (!investor) return null;
   const investorInvestments = state.investments
-    .filter((inv) => inv.investorId === investorId)
+    .filter(
+      (inv) =>
+        inv.investorId === investorId ||
+        (investor?.investorId &&
+          String(inv.investorId).trim() === String(investor.investorId).trim())
+    )
     .sort(
       (a, b) =>
         new Date(b.startDate).getTime() - new Date(a.startDate).getTime(),
@@ -253,6 +260,7 @@ export default function InvestorDetail({
   const [statementSearch, setStatementSearch] = useState("");
   const [fundAction, setFundAction] = useState<"add" | "withdraw" | null>(null);
   const [fundAmount, setFundAmount] = useState("");
+  const [showTransferModal, setShowTransferModal] = useState(false);
   
   const unifiedBankTransactions = investor ? getUnifiedTransactions(
     investor.name,
@@ -263,9 +271,9 @@ export default function InvestorDetail({
   ) : [];
   
   const filteredBankTransactions = unifiedBankTransactions.filter(tx => 
-    tx.title.toLowerCase().includes(statementSearch.toLowerCase()) || 
-    tx.description.toLowerCase().includes(statementSearch.toLowerCase()) ||
-    tx.amount.toString().includes(statementSearch) ||
+    (tx.title || "").toLowerCase().includes(statementSearch.toLowerCase()) || 
+    (tx.description || "").toLowerCase().includes(statementSearch.toLowerCase()) ||
+    String(tx.amount ?? "").includes(statementSearch) ||
     new Date(tx.date).toLocaleDateString("en-IN", {
       day: "2-digit",
       month: "short",
@@ -311,6 +319,29 @@ export default function InvestorDetail({
   const [showCityDropdown, setShowCityDropdown] = useState(false);
   const [cropImageUrl, setCropImageUrl] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (investor && !isEditingDetails) {
+      setFormData({
+        name: investor.name || "",
+        bio: investor.bio || "",
+        address: {
+          flatHouse: investor.address?.flatHouse || "",
+          residentHouseName: investor.address?.residentHouseName || "",
+          landmark: investor.address?.landmark || "",
+          city: investor.address?.city || "",
+          state: investor.address?.state || "",
+        },
+        bankName: investor.bankDetails?.bankName || "",
+        accountNumber: investor.bankDetails?.accountNumber || "",
+        ifscCode: investor.bankDetails?.ifscCode || "",
+        accountHolderName: investor.bankDetails?.accountHolderName || "",
+        photoUrl: investor.photoUrl || "",
+      });
+    }
+  }, [investor, isEditingDetails]);
+
+  if (!investor) return null;
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -416,12 +447,14 @@ export default function InvestorDetail({
       {""}
       {/* Desktop Header */}
       <div className="hidden md:flex items-center px-4 py-3 bg-white dark:bg-[#000000] border-b border-kite-border mb-6 -mt-4 shrink-0 w-full">
+        {(!isInvestor || state.investors.length > 1) && (
         <button
           onClick={onBack}
           className="flex items-center text-kite-text-light hover:text-kite-blue transition-colors mr-3 p-1 -ml-1 rounded-full hover:bg-kite-bg"
         >
           <ArrowLeft className="w-5 h-5" />
         </button>
+        )}
         <h2 className="text-[13px] md:text-[14px] font-medium text-kite-text tracking-wider uppercase">
           Investor Profile
         </h2>
@@ -431,6 +464,7 @@ export default function InvestorDetail({
       {""}
       <div className="flex justify-between items-start mb-4 md:mb-6">
         <div className="flex items-start space-x-3">
+          {(!isInvestor || state.investors.length > 1) && (
           <button
             onClick={onBack}
             className="p-2 -ml-2 mt-2 text-gray-500 hover:text-kite-text transition-colors rounded-full hover:bg-gray-100 flex items-center justify-center md:hidden"
@@ -438,6 +472,7 @@ export default function InvestorDetail({
             {" "}
             <ArrowLeft className="w-5 h-5" />{" "}
           </button>
+          )}
           
           <div className="flex flex-col">
             <div className="flex items-center space-x-3">
@@ -445,7 +480,10 @@ export default function InvestorDetail({
             <div 
               className="w-20 h-20 md:w-24 md:h-24 rounded-full bg-kite-blue/10 dark:bg-kite-blue/20 text-kite-blue flex items-center justify-center overflow-hidden border border-kite-border-soft relative group cursor-pointer"
               onClick={() => {
-                if (investor.photoUrl) {
+                if (isBizOwner) {
+                  setSelectedPreviewInvestor(investor);
+                  setPreviewHistory([investor]);
+                } else if (investor.photoUrl) {
                   setShowPhotoMenu(!showPhotoMenu);
                 } else {
                   fileInputRef.current?.click();
@@ -459,7 +497,7 @@ export default function InvestorDetail({
               )}
             </div>
             
-            {showPhotoMenu && investor.photoUrl && (
+            {!isBizOwner && showPhotoMenu && investor.photoUrl && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setShowPhotoMenu(false)}></div>
                 <div className="absolute top-full left-0 md:left-0 md:translate-x-0 mt-2 w-40 bg-white dark:bg-kite-surface shadow-[0_4px_12px_rgba(0,0,0,0.08)] border border-kite-border rounded-[12px] overflow-hidden z-50 py-0.5">
@@ -547,11 +585,12 @@ export default function InvestorDetail({
               </label>
               <input
                 type="text"
-                className="w-full border border-kite-border rounded-sm px-3 py-2 bg-transparent text-[13px] md:text-[14px] font-medium text-kite-text focus:ring-1 focus:ring-kite-blue focus:border-kite-blue transition-colors outline-none"
+                disabled={isInvestor}
+                className={`w-full border border-kite-border rounded-sm px-3 py-2 text-[13px] md:text-[14px] font-medium text-kite-text transition-colors outline-none ${isInvestor ? "bg-kite-bg dark:bg-kite-surface cursor-not-allowed opacity-70" : "bg-transparent focus:ring-1 focus:ring-kite-blue focus:border-kite-blue"}`}
                 value={formData.name}
-                onChange={(e) =>
-                  setFormData({ ...formData, name: e.target.value })
-                }
+                onChange={(e) => {
+                  if (!isInvestor) setFormData({ ...formData, name: e.target.value });
+                }}
               />
             </div>
             <div className="md:col-span-2">
@@ -676,6 +715,8 @@ export default function InvestorDetail({
                 value={formData.address.state}
               />
             </div>
+            {!isInvestor && (
+            <>
             <div className="md:col-span-2 pt-4 pb-2">
               <h4 className="text-[11px] md:text-[12px] font-medium text-kite-text uppercase tracking-wider">
                 Bank Details
@@ -736,8 +777,11 @@ export default function InvestorDetail({
                 }
               />
             </div>
+            </>
+            )}
           </div>
           <div className="mt-8 border-t border-kite-border pt-4 flex flex-col sm:flex-row justify-between items-center space-y-4 sm:space-y-0">
+            {!isInvestor && (
             <button
               onClick={handleDeleteInvestor}
               className="w-full sm:w-auto bg-white dark:bg-kite-surface text-[#DF514C] dark:text-[#E25F5B] border border-red-200 hover:bg-red-50 hover:border-red-300 font-medium text-[13px] md:text-[14px] px-4 py-2 rounded-sm transition-colors text-center"
@@ -745,6 +789,7 @@ export default function InvestorDetail({
               {""}
               Delete Investor{""}
             </button>
+            )}
             <div className="flex space-x-2 w-full sm:w-auto justify-end flex-1">
               <button
                 onClick={() => setIsEditingDetails(false)}
@@ -772,7 +817,7 @@ export default function InvestorDetail({
             {""}
             {onWithdraw && activeInvestments.length > 0 && (
               <button
-                onClick={onWithdraw}
+                onClick={() => onWithdraw([])}
                 className="flex-1 bg-kite-blue text-white hover:bg-opacity-90 font-medium text-[13px] md:text-[14px] px-4 py-3 sm:py-2.5 rounded-sm shadow-sm transition-all flex items-center justify-center"
               >
                 {""}
@@ -780,12 +825,14 @@ export default function InvestorDetail({
               </button>
             )}
             {""}
+            {!isBizOwner && (
             <button
               onClick={() => setIsEditingDetails(true)}
               className="w-full sm:w-auto sm:ml-auto bg-white dark:bg-kite-surface text-kite-text border border-kite-border hover:bg-kite-bg font-medium text-[12px] md:text-[13px] px-3 py-2 rounded-sm shadow-sm transition-all flex items-center justify-center space-x-1.5"
             >
               <Edit2 className="w-3.5 h-3.5" /> <span>Edit Details</span>
             </button>
+            )}
           </div>
           {""}
           {/* Stats Grid */}
@@ -888,10 +935,15 @@ export default function InvestorDetail({
                       </p>
                     </div>
                   </div>
-                  <div className="mt-4 flex justify-end border-t border-kite-border-soft pt-4">
-                    <button onClick={() => setCurrentView("funds")} className="flex items-center gap-1.5 px-4 py-1.5 border border-kite-blue text-kite-blue rounded text-[13px] hover:bg-kite-blue hover:text-white transition-colors">
+                  <div className="mt-4 flex flex-wrap justify-end items-center gap-2.5 border-t border-kite-border-soft pt-4">
+                    <button onClick={() => setCurrentView("funds")} className="flex items-center gap-1.5 px-4 py-1.5 border border-kite-blue text-kite-blue rounded text-[13px] hover:bg-kite-blue hover:text-white transition-colors cursor-pointer">
                       <span className="w-2.5 h-2.5 border-2 border-current rounded-full inline-block"></span> Funds & Statement
                     </button>
+                    {!isInvestor && !isBizOwner && (
+                    <button onClick={() => setShowTransferModal(true)} className="flex items-center gap-1.5 px-4 py-1.5 border border-[#4CAF50] text-[#4CAF50] dark:text-[#5B9A5D] hover:bg-[#4CAF50] hover:text-white rounded text-[13px] transition-colors font-medium cursor-pointer shadow-2xs">
+                      <ArrowUpRight className="w-3.5 h-3.5" /> Transfer ₹
+                    </button>
+                    )}
                   </div>
                   </>
                 ) : (
@@ -907,19 +959,21 @@ export default function InvestorDetail({
           {/* Investment History */}
           {""}
           <div className="bg-white dark:bg-kite-surface border border-kite-border rounded overflow-hidden">
-            <div className="p-4 border-b border-kite-border flex justify-between items-center">
+            <div className="p-4 border-b border-kite-border flex justify-between items-center gap-2">
               <h3 className="text-[13px] md:text-[14px] font-medium text-kite-text">
                 Investment History
               </h3>
-              <div className="relative hidden md:block">
-                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-kite-text-light" />
-                <input
-                  type="text"
-                  placeholder="Search investments"
-                  value={investmentSearch}
-                  onChange={(e) => setInvestmentSearch(e.target.value)}
-                  className="pl-8 pr-3 py-1.5 w-[220px] text-[12px] bg-kite-bg border border-kite-border rounded-[4px] outline-none focus:border-kite-blue focus:ring-1 focus:ring-kite-blue/20 transition-all text-kite-text dark:text-[#E3E3E3]"
-                />
+              <div className="flex items-center gap-2.5">
+                <div className="relative hidden md:block">
+                  <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-kite-text-light" />
+                  <input
+                    type="text"
+                    placeholder="Search investments"
+                    value={investmentSearch}
+                    onChange={(e) => setInvestmentSearch(e.target.value)}
+                    className="pl-8 pr-3 py-1.5 w-[220px] text-[12px] bg-kite-bg border border-kite-border rounded-[4px] outline-none focus:border-kite-blue focus:ring-1 focus:ring-kite-blue/20 transition-all text-kite-text dark:text-[#E3E3E3]"
+                  />
+                </div>
               </div>
             </div>
             {""}
@@ -944,7 +998,6 @@ export default function InvestorDetail({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-kite-border relative">
-                  {""}
                   {filteredInvestments.map((inv, idx) => {
                     const business = state.businesses.find(
                       (b) => b.id === inv.businessId,
@@ -999,7 +1052,6 @@ export default function InvestorDetail({
                       </tr>
                     );
                   })}
-                  {""}
                   {investorInvestments.length === 0 && (
                     <tr>
                       <td
@@ -1010,7 +1062,6 @@ export default function InvestorDetail({
                       </td>
                     </tr>
                   )}
-                  {""}
                 </tbody>
               </table>
             </div>
@@ -1033,12 +1084,12 @@ export default function InvestorDetail({
                     className="p-3 hover:bg-kite-bg cursor-pointer"
                     onClick={() => {
                       const bizInvs = investorInvestments.filter(
-                        (i) => i.businessId === inv.businessId,
+                        (i) => i.businessId === inv.businessId && i.status === inv.status,
                       );
                       setSelectedPortfolioInvestment({
                         businessId: inv.businessId,
                         investorId: investor.id,
-                        status: "active",
+                        status: inv.status,
                         timePeriodMonths: bizInvs[0].timePeriodMonths,
                         interestRate: bizInvs[0].interestRate,
                         startDate: bizInvs[0].startDate,
@@ -1093,7 +1144,12 @@ export default function InvestorDetail({
           selectedInvestment={selectedPortfolioInvestment}
           onClose={() => setSelectedPortfolioInvestment(null)}
           onSellClick={onWithdraw}
-          onBuyClick={onBuyClick}
+          onBuyClick={onBuyClick ? (inv: any) => {
+            if (typeof window !== "undefined" && window.innerWidth < 768) {
+              setSelectedPortfolioInvestment(null);
+            }
+            onBuyClick(inv);
+          } : undefined}
         />, document.body)}
       {showPhotoPreview && investor.photoUrl && (
         <div className="fixed inset-0 z-[110] bg-black md:bg-black/80 flex flex-col md:items-center md:justify-center md:p-8">
@@ -1117,7 +1173,7 @@ export default function InvestorDetail({
         </div>
       )}
 
-      {selectedPreviewInvestor && (
+      {selectedPreviewInvestor && createPortal(
         <>
         <InvestorPreviewModal
           investor={selectedPreviewInvestor}
@@ -1175,7 +1231,7 @@ export default function InvestorDetail({
           }}
         />
         )}
-        </>
+        </>, document.body
       )}
     </div>
     )}
@@ -1221,20 +1277,28 @@ export default function InvestorDetail({
               </div>
             </div>
             
-            <div className="flex gap-4 mt-8">
+            {!isInvestor && !isBizOwner && (
+            <div className="flex flex-col sm:flex-row gap-3 mt-8">
               <button 
                 onClick={() => setFundAction("add")}
-                className="flex-1 bg-kite-blue hover:bg-opacity-90 active:scale-[0.98] text-white font-medium py-2.5 rounded text-[14px] transition-all"
+                className="flex-1 bg-kite-blue hover:bg-opacity-90 active:scale-[0.98] text-white font-medium py-2.5 rounded text-[14px] transition-all cursor-pointer"
               >
                 Add funds
               </button>
               <button 
                 onClick={() => setFundAction("withdraw")}
-                className="flex-1 bg-white dark:bg-kite-bg hover:bg-gray-50 dark:hover:bg-[#000000] active:scale-[0.98] text-kite-text border border-kite-border-soft font-medium py-2.5 rounded text-[14px] transition-all"
+                className="flex-1 bg-white dark:bg-kite-bg hover:bg-gray-50 dark:hover:bg-[#000000] active:scale-[0.98] text-kite-text border border-kite-border-soft font-medium py-2.5 rounded text-[14px] transition-all cursor-pointer"
               >
                 Withdraw
               </button>
+              <button 
+                onClick={() => setShowTransferModal(true)}
+                className="flex-1 bg-emerald-50 dark:bg-emerald-950/30 hover:bg-emerald-600 hover:text-white active:scale-[0.98] text-[#4CAF50] dark:text-[#5B9A5D] border border-[#4CAF50]/60 font-medium py-2.5 rounded text-[14px] transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
+              >
+                <ArrowUpRight className="w-4 h-4" /> Transfer ₹
+              </button>
             </div>
+            )}
           </div>
           
           {/* Right: Bank Statement Link / Summary */}
@@ -1266,7 +1330,7 @@ export default function InvestorDetail({
       </div>
       
       {/* Fund Modals */}
-      {fundAction && createPortal(
+      {!isInvestor && !isBizOwner && fundAction && createPortal(
         <div className="fixed inset-0 bg-black/60 z-[110] flex items-center justify-center p-4 animate-fade-in investors-portal">
           <div className="bg-white dark:bg-kite-surface w-full max-w-sm rounded-lg shadow-2xl overflow-hidden flex flex-col">
             <div className="p-4 border-b border-kite-border-soft flex items-center justify-between bg-gray-50 dark:bg-kite-bg/50">
@@ -1437,6 +1501,19 @@ export default function InvestorDetail({
           </div>
         </div>
       </div>
+    )}
+
+    {!isInvestor && !isBizOwner && showTransferModal && investor && (
+      <InvestorTransferModal
+        isOpen={showTransferModal}
+        onClose={() => setShowTransferModal(false)}
+        sender={investor}
+        senderBalance={unifiedBalance}
+        onViewStatement={() => {
+          setShowTransferModal(false);
+          setCurrentView("statement");
+        }}
+      />
     )}
     </>
   );

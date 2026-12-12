@@ -1,0 +1,389 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Single-database account record supporting 3 canonical roles (ADMIN, BUSINESS_OWNER, INVESTOR) and relational ownership links.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Document identifier or custom user ID",
+          "maxLength": 128
+        },
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID once authentication provider is linked",
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "description": "Human-readable portal ID such as RMAS109 or admin",
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the account holder",
+          "maxLength": 120
+        },
+        "shortName": {
+          "type": "string",
+          "description": "Optional abbreviated name",
+          "maxLength": 60
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Account email address",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["ADMIN", "CEO", "BUSINESS_OWNER", "INVESTOR", "EMPLOYEE"],
+          "description": "Access role determining database isolation scope"
+        },
+        "linkedBusinessId": {
+          "type": "string",
+          "description": "Primary Business document ID owned by a BUSINESS_OWNER user",
+          "maxLength": 128
+        },
+        "linkedBusinessCode": {
+          "type": "string",
+          "description": "Business registration code (Business.businessId) linked to a BUSINESS_OWNER user",
+          "maxLength": 64
+        },
+        "linkedInvestorId": {
+          "type": "string",
+          "description": "Primary Investor document ID owned by an INVESTOR user",
+          "maxLength": 128
+        },
+        "linkedInvestorCode": {
+          "type": "string",
+          "description": "Investor registration code (Investor.investorId) linked to an INVESTOR user",
+          "maxLength": 64
+        },
+        "isActive": {
+          "type": "boolean",
+          "description": "Whether this user account is currently active"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO timestamp when the user record was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update"
+        }
+      },
+      "required": ["id", "name", "role"]
+    },
+    "AdminRegistry": {
+      "title": "AdminRegistry",
+      "description": "Trusted Admin role lookup documents keyed by Firebase Auth UID for server-side rule enforcement.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified administrator email",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["ADMIN"],
+          "description": "Fixed ADMIN role marker"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when admin record was provisioned"
+        }
+      },
+      "required": ["uid", "role"]
+    },
+    "Business": {
+      "title": "Business",
+      "description": "Registered business entity owned by a Business Owner and managed by Admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique document ID",
+          "maxLength": 128
+        },
+        "businessId": {
+          "type": "string",
+          "description": "Unique 6-digit business registration code",
+          "maxLength": 64
+        },
+        "ownerUserId": {
+          "type": "string",
+          "description": "AppUser ID/userId owning this business for role-based isolation",
+          "maxLength": 128
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the Business Owner",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "Legal/display business name",
+          "maxLength": 180
+        },
+        "shortName": {
+          "type": "string",
+          "description": "Short ticker/display name",
+          "maxLength": 64
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Name of the business owner",
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "listed", "funded"],
+          "description": "Listing lifecycle status"
+        },
+        "fundingRequired": {
+          "type": "number",
+          "description": "Target funding amount"
+        },
+        "interestRate": {
+          "type": "number",
+          "description": "Base return rate set by Admin"
+        },
+        "registrationDate": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO registration timestamp"
+        }
+      },
+      "required": ["id", "businessId", "name", "ownerName", "status"]
+    },
+    "Investor": {
+      "title": "Investor",
+      "description": "Investor profile and ledger account isolated per Investor user and accessible to Admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique document ID",
+          "maxLength": 128
+        },
+        "investorId": {
+          "type": "string",
+          "description": "Unique investor registration code",
+          "maxLength": 64
+        },
+        "ownerUserId": {
+          "type": "string",
+          "description": "AppUser ID/userId owning this investor profile for role-based isolation",
+          "maxLength": 128
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the Investor",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "Investor full name",
+          "maxLength": 120
+        },
+        "shortName": {
+          "type": "string",
+          "description": "Optional short name",
+          "maxLength": 60
+        },
+        "totalInvested": {
+          "type": "number",
+          "description": "Cumulative invested capital"
+        },
+        "joinDate": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO join date"
+        }
+      },
+      "required": ["id", "investorId", "name", "joinDate"]
+    },
+    "Investment": {
+      "title": "Investment",
+      "description": "Capital allocation linking a Business and an Investor with denormalized owner references for strict role isolation.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique investment document ID",
+          "maxLength": 128
+        },
+        "businessId": {
+          "type": "string",
+          "description": "Referenced Business document ID",
+          "maxLength": 128
+        },
+        "investorId": {
+          "type": "string",
+          "description": "Referenced Investor document ID",
+          "maxLength": 128
+        },
+        "businessOwnerUserId": {
+          "type": "string",
+          "description": "Owner user ID of the target Business",
+          "maxLength": 128
+        },
+        "businessOwnerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the target Business Owner",
+          "maxLength": 128
+        },
+        "investorOwnerUserId": {
+          "type": "string",
+          "description": "Owner user ID of the Investor",
+          "maxLength": 128
+        },
+        "investorOwnerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the Investor",
+          "maxLength": 128
+        },
+        "amount": {
+          "type": "number",
+          "description": "Invested principal amount in INR"
+        },
+        "timePeriodMonths": {
+          "type": "number",
+          "description": "Committed investment duration in months"
+        },
+        "interestRate": {
+          "type": "number",
+          "description": "Applied interest/return rate"
+        },
+        "startDate": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Investment start date"
+        },
+        "endDate": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Investment maturity date"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "completed", "defaulted"],
+          "description": "Current investment lifecycle state"
+        }
+      },
+      "required": ["id", "businessId", "investorId", "amount", "status"]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Internal employee records managed exclusively by Admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique document ID",
+          "maxLength": 128
+        },
+        "empId": {
+          "type": "string",
+          "description": "Employee code",
+          "maxLength": 64
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Employee full name",
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Active", "Inactive"],
+          "description": "Employment status"
+        }
+      },
+      "required": ["id", "empId", "fullName", "status"]
+    },
+    "GlobalSettings": {
+      "title": "GlobalSettings",
+      "description": "Platform-wide configuration for commissions, taxes, and market timings.",
+      "type": "object",
+      "properties": {
+        "newBusinessRegistration": {
+          "type": "object",
+          "description": "Commission setting for new business registration"
+        },
+        "newInvestorRegistration": {
+          "type": "object",
+          "description": "Commission setting for new investor registration"
+        },
+        "investmentCommission": {
+          "type": "object",
+          "description": "Commission setting on investments"
+        },
+        "profitCommission": {
+          "type": "object",
+          "description": "Commission setting on profits"
+        },
+        "tax": {
+          "type": "object",
+          "description": "Tax configuration"
+        }
+      }
+    },
+    "ConnectionTest": {
+      "title": "ConnectionTest",
+      "description": "Startup Firestore connectivity probe document.",
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "description": "Connectivity marker"
+        }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User accounts with role assignment and ownership link fields for ADMIN, BUSINESS_OWNER, and INVESTOR."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRegistry" },
+      "description": "Trusted Admin UID registry for zero-trust security rule verification."
+    },
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/Business" },
+      "description": "Registered businesses isolated per ownerUserId/ownerUid for BUSINESS_OWNER and fully accessible to ADMIN."
+    },
+    "/investors/{investorId}": {
+      "schema": { "$ref": "#/entities/Investor" },
+      "description": "Investor profiles and ledgers isolated per ownerUserId/ownerUid for INVESTOR and fully accessible to ADMIN."
+    },
+    "/investments/{investmentId}": {
+      "schema": { "$ref": "#/entities/Investment" },
+      "description": "Investment transactions scoped to owning Investor or target Business Owner, and fully accessible to ADMIN."
+    },
+    "/employees/{employeeId}": {
+      "schema": { "$ref": "#/entities/Employee" },
+      "description": "Admin-only employee records."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/GlobalSettings" },
+      "description": "Global platform configuration readable for rate/timing logic and writable only by ADMIN."
+    },
+    "/test/{docId}": {
+      "schema": { "$ref": "#/entities/ConnectionTest" },
+      "description": "Firestore connectivity validation probe."
+    }
+  }
+}

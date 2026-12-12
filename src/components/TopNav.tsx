@@ -15,6 +15,7 @@ import { useTheme } from "../utils/ThemeContext";
 import { Logo } from "./Logo";
 import { initAuth } from "../utils/firebase";
 import { useAppContext } from "../utils/AppContext";
+import { hasDualRoleAccess } from "../utils/roleAccess";
 
 interface TopNavProps {
   currentView: View;
@@ -23,6 +24,8 @@ interface TopNavProps {
 
 export default function TopNav({ currentView, onNavigate }: TopNavProps) {
   const { theme, setTheme } = useTheme();
+  const { state, role, dispatch } = useAppContext();
+  const isDualRole = hasDualRoleAccess(state.currentUser);
   const [adminName, setAdminName] = useState("Radhika Marchant");
   const [adminPhoto, setAdminPhoto] = useState<string | null>(null);
 
@@ -58,13 +61,33 @@ export default function TopNav({ currentView, onNavigate }: TopNavProps) {
     };
   }, []);
 
-  const navItems = [
-    { id: "dashboard" as View, label: "Dashboard" },
-    { id: "data-analysis" as View, label: "Analysis" },
-    { id: "businesses" as View, label: "Businesses" },
-    { id: "investors" as View, label: "Investors" },
-    { id: "investments" as View, label: "Investments" },
-  ];
+  const navItems =
+    role === "BUSINESS_OWNER"
+      ? [
+          { id: "businesses" as View, label: "My Business" },
+          { id: "investors" as View, label: "My Investor" },
+        ]
+      : role === "INVESTOR"
+      ? [
+          { id: "investors" as View, label: "Portfolio" },
+          { id: "investments" as View, label: "Investments" },
+        ]
+      : [
+          { id: "dashboard" as View, label: "Dashboard" },
+          { id: "data-analysis" as View, label: "Analysis" },
+          { id: "businesses" as View, label: "Businesses" },
+          { id: "investors" as View, label: "Investors" },
+          { id: "investments" as View, label: "Investments" },
+        ];
+
+  const profileName =
+    role === "ADMIN"
+      ? adminName
+      : state.currentUser?.name || state.currentUser?.userId || "Account";
+  const profilePhoto =
+    role === "ADMIN"
+      ? adminPhoto
+      : state.currentUser?.photoUrl || null;
 
   return (
     <header className="global-topnav hidden md:flex h-[55px] border-b border-kite-border bg-[#F8F9FA] dark:bg-kite-bg dark:md:bg-[#000000] items-center justify-between px-6 shrink-0 z-[110]">
@@ -91,6 +114,47 @@ export default function TopNav({ currentView, onNavigate }: TopNavProps) {
             </button>
           );
         })}
+
+        {isDualRole && (
+          <div className="flex bg-kite-surface p-0.5 rounded-sm border border-kite-border shadow-inner space-x-0.5 ml-1">
+            <button
+              type="button"
+              onClick={() => {
+                if (role !== "BUSINESS_OWNER") {
+                  dispatch({ type: "SWITCH_ROLE_MODE", payload: "BUSINESS_OWNER" });
+                  onNavigate("businesses");
+                }
+              }}
+              className={`px-2.5 py-1 text-[11px] font-medium rounded-[2px] transition-all flex items-center gap-1 ${
+                role === "BUSINESS_OWNER"
+                  ? "bg-kite-blue text-white shadow-sm"
+                  : "text-kite-text-light hover:text-kite-text"
+              }`}
+              title="Switch to Business Owner portal"
+            >
+              <Building2 className="w-3 h-3" />
+              <span>Business</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (role !== "INVESTOR") {
+                  dispatch({ type: "SWITCH_ROLE_MODE", payload: "INVESTOR" });
+                  onNavigate("investors");
+                }
+              }}
+              className={`px-2.5 py-1 text-[11px] font-medium rounded-[2px] transition-all flex items-center gap-1 ${
+                role === "INVESTOR"
+                  ? "bg-kite-blue text-white shadow-sm"
+                  : "text-kite-text-light hover:text-kite-text"
+              }`}
+              title="Switch to personal Investor portfolio"
+            >
+              <Users className="w-3 h-3" />
+              <span>Investor</span>
+            </button>
+          </div>
+        )}
 
         <div className="w-px h-6 bg-kite-border mx-2"></div>
 
@@ -131,21 +195,21 @@ export default function TopNav({ currentView, onNavigate }: TopNavProps) {
           </button>
         </div>
 
-        {/* Admin Profile */}
+        {/* Profile */}
         <div
           onClick={() => onNavigate("admin")}
           className="flex items-center space-x-2 cursor-pointer group"
         >
           <div className="w-7 h-7 rounded-full bg-gray-100 dark:bg-kite-border-soft text-kite-text flex items-center justify-center font-medium text-[11px] border border-kite-border uppercase overflow-hidden">
-            {adminPhoto ? (
-              <img src={adminPhoto} alt="Admin" className="w-full h-full object-cover" />
+            {profilePhoto ? (
+              <img src={profilePhoto} alt="Profile" className="w-full h-full object-cover" />
             ) : (
-              adminName.substring(0, 2)
+              profileName.substring(0, 2)
             )}
           </div>
           <div className="hidden lg:block">
             <p className={`text-[12px] font-medium truncate ${currentView === "admin" ? "text-kite-blue" : "text-kite-text group-hover:text-kite-text dark:group-hover:text-white"}`}>
-              {adminName}
+              {profileName}
             </p>
           </div>
         </div>

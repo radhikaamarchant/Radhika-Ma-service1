@@ -56,12 +56,13 @@ export function calculateFinancials(
   investments: Investment[],
   settings?: GlobalSettings | null,
 ) {
+  const safeEntityName = typeof entityName === "string" ? entityName : "";
   let balance = 0;
   const isAdmin =
-    entityName ==="Radhika M" ||
-    entityName.includes("Admin") ||
-    entityName ==="Radhika Merchant" ||
-    entityName ==="Radhika Marchant";
+    safeEntityName === "Radhika M" ||
+    safeEntityName.includes("Admin") ||
+    safeEntityName === "Radhika Merchant" ||
+    safeEntityName === "Radhika Marchant";
 
   if (isAdmin) {
     balance = 300000000; // 30 Crore base balance
@@ -74,23 +75,29 @@ export function calculateFinancials(
 
 
     investors.forEach((i) => {
-      if (i.id !=="admin_investor" && i.rmasServiceCharge) {
+      if (i.id !== "admin_investor" && i.rmasServiceCharge) {
         balance += i.rmasServiceCharge;
       }
       if (i.fundHistory) {
-        i.fundHistory.forEach(f => {
+        i.fundHistory.forEach((f) => {
           if (f.category === "tax" && f.type === "WITHDRAW") {
-            balance += f.amount;
+            balance += Number(f.amount || 0);
+          } else if (i.id === "admin_investor" && f.category === "transfer") {
+            if (f.type === "ADD") balance += Number(f.amount || 0);
+            if (f.type === "WITHDRAW") balance -= Number(f.amount || 0);
           }
         });
       }
     });
   } else {
     // Normal entities initial deductions
+    const normalizedName = safeEntityName.trim().toLowerCase();
     const biz = businesses.find(
-      (b) => b.ownerName === entityName || b.name === entityName,
+      (b) => b.ownerName === safeEntityName || b.name === safeEntityName,
     );
-    const invt = investors.find((i) => i.name === entityName);
+    const invt =
+      investors.find((i) => i.name === safeEntityName) ||
+      investors.find((i) => (i.name || "").trim().toLowerCase() === normalizedName);
 
     if (biz && biz.id !== "admin_business" && biz.registrationFee)
       balance -= biz.registrationFee;
@@ -99,14 +106,17 @@ export function calculateFinancials(
       
     if (biz && biz.addedFunds) {
       biz.addedFunds.forEach(f => {
-        balance += f.amount;
+        balance += Number(f.amount || 0);
       });
     }
     if (invt && invt.fundHistory) {
       invt.fundHistory.forEach(f => {
-        if (f.type === "ADD") balance += f.amount;
-        if (f.type === "WITHDRAW") balance -= f.amount;
+        if (f.type === "ADD") balance += Number(f.amount || 0);
+        if (f.type === "WITHDRAW") balance -= Number(f.amount || 0);
       });
+    }
+    if (invt && typeof (invt as any)._externalBalanceDelta === "number") {
+      balance += (invt as any)._externalBalanceDelta;
     }
   }
 
@@ -142,10 +152,18 @@ export function calculateFinancials(
       }
     } else {
       // Normal entities
+      const normalizedName = safeEntityName.trim().toLowerCase();
       const biz = businesses.find(
-        (b) => b.ownerName === entityName || b.name === entityName,
+        (b) => b.ownerName === safeEntityName || b.name === safeEntityName,
       );
-      const invt = investors.find((i) => i.name === entityName);
+      const invt =
+        investors.find((i) => i.name === safeEntityName) ||
+        investors.find((i) => (i.name || "").trim().toLowerCase() === normalizedName);
+      const matchesInvt = Boolean(
+        invt &&
+          (inv.investorId === invt.id ||
+            (invt.investorId && String(inv.investorId).trim() === String(invt.investorId).trim())),
+      );
 
       if (biz && inv.businessId === biz.id) {
         balance += inv.amount;
@@ -158,7 +176,7 @@ export function calculateFinancials(
             (inv.payoutDetails.rmasSubsidyPays || 0);
           balance -= businessBurden;
         }
-      } else if (invt && inv.investorId === invt.id) {
+      } else if (matchesInvt) {
         balance -= inv.amount;
         if (inv.status === "completed" && inv.payoutDetails) {
           balance += inv.payoutDetails.totalCredited;
@@ -170,7 +188,7 @@ export function calculateFinancials(
   // Credit Subsidy Yojna amount to Business Owner if qualifying investor sell occurred
   if (!isAdmin) {
     const biz = businesses.find(
-      (b) => b.ownerName === entityName || b.name === entityName,
+      (b) => b.ownerName === safeEntityName || b.name === safeEntityName,
     );
     if (biz && biz.subsidyYojna && biz.subsidyYojna.status === "ACTIVE" && biz.subsidyYojna.subsidyAmount) {
       const appDateMs = new Date(biz.subsidyYojna.appliedDate || biz.subsidyYojna.sanctionDate).getTime();
@@ -187,7 +205,7 @@ export function calculateFinancials(
     }
   }
 
-  return balance;
+  return Math.round((balance + Number.EPSILON) * 100) / 100;
 }
 
 export function getUnifiedTransactions(
@@ -197,12 +215,13 @@ export function getUnifiedTransactions(
   investments: Investment[],
   settings?: GlobalSettings | null,
 ) {
+  const safeEntityName = typeof entityName === "string" ? entityName : "";
   const transactions: any[] = [];
   const isAdmin =
-    entityName ==="Radhika M" ||
-    entityName.includes("Admin") ||
-    entityName ==="Radhika Merchant" ||
-    entityName ==="Radhika Marchant";
+    safeEntityName === "Radhika M" ||
+    safeEntityName.includes("Admin") ||
+    safeEntityName === "Radhika Merchant" ||
+    safeEntityName === "Radhika Marchant";
 
   if (isAdmin) {
     // Initial balance entry for Admin
@@ -254,6 +273,16 @@ export function getUnifiedTransactions(
               amount: f.amount,
               type: "CREDIT",
               category: "commission"
+            });
+          } else if (i.id === "admin_investor" && f.category === "transfer") {
+            transactions.push({
+              id: f.id,
+              date: f.date,
+              title: f.title || (f.type === "ADD" ? `Transfer from ${f.senderName || "Investor"}` : `Transfer to ${f.recipientName || "Investor"}`),
+              description: f.description || (f.type === "ADD" ? `Radhika UPI Transfer received from ${f.senderName || "Investor"}` : `Radhika UPI Transfer sent to ${f.recipientName || "Investor"}`),
+              amount: f.amount,
+              type: f.type === "ADD" ? "CREDIT" : "DEBIT",
+              category: "transfer"
             });
           }
         });
@@ -345,13 +374,13 @@ export function getUnifiedTransactions(
 
   } else {
     // For specific business or investor
-    const isBusiness = businesses.some(
-      (b) => b.ownerName === entityName || b.name === entityName,
-    );
+    const normalizedName = safeEntityName.trim().toLowerCase();
     const biz = businesses.find(
-      (b) => b.ownerName === entityName || b.name === entityName,
+      (b) => b.ownerName === safeEntityName || b.name === safeEntityName,
     );
-    const inv = investors.find((i) => i.name === entityName);
+    const inv =
+      investors.find((i) => i.name === safeEntityName) ||
+      investors.find((i) => (i.name || "").trim().toLowerCase() === normalizedName);
 
     if (biz) {
       if (biz.addedFunds) {
@@ -383,11 +412,12 @@ export function getUnifiedTransactions(
       const bizInvs = investments.filter((i) => i.businessId === biz.id);
       bizInvs.forEach((i) => {
         const investor = investors.find((inv) => inv.id === i.investorId);
+        const investorLabel = investor?.name || "Verified Investor";
         transactions.push({
           id: `tx_${i.id}_recv`,
           date: i.startDate,
           title: `Capital Received`,
-          description: `From ${investor?.name}`,
+          description: `From ${investorLabel}`,
           amount: i.amount,
           type:"CREDIT",
           category:"capital",
@@ -397,7 +427,7 @@ export function getUnifiedTransactions(
             id: `tx_${i.id}_payout`,
             date: i.payoutDetails.payoutDate,
             title: `Settlement Paid`,
-            description: `To ${investor?.name}`,
+            description: `To ${investorLabel}`,
             amount:
               i.payoutDetails.totalCredited +
               (i.payoutDetails.rmasCommission || 0) +
@@ -437,15 +467,27 @@ export function getUnifiedTransactions(
     } else if (inv) {
       if (inv.fundHistory) {
         inv.fundHistory.forEach(f => {
-          transactions.push({
-            id: f.id,
-            date: f.date,
-            title: f.type === "ADD" ? "Funds Added" : "Funds Withdrawn",
-            description: f.type === "ADD" ? "Added to account" : "Withdrawn to bank",
-            amount: f.amount,
-            type: f.type === "ADD" ? "DEBIT" : "CREDIT",
-            category: "capital"
-          });
+          if (f.category === "transfer") {
+            transactions.push({
+              id: f.id,
+              date: f.date,
+              title: f.title || (f.type === "ADD" ? `Transfer from ${f.senderName || "Investor"}` : `Transfer to ${f.recipientName || "Investor"}`),
+              description: f.description || (f.type === "ADD" ? `Online Transfer received from ${f.senderName || "Investor"}` : `Online Transfer sent to ${f.recipientName || "Investor"}`),
+              amount: f.amount,
+              type: f.type === "ADD" ? "CREDIT" : "DEBIT",
+              category: "transfer"
+            });
+          } else {
+            transactions.push({
+              id: f.id,
+              date: f.date,
+              title: f.title || (f.type === "ADD" ? "Funds Added" : "Funds Withdrawn"),
+              description: f.description || (f.type === "ADD" ? "Added to account" : "Withdrawn to bank"),
+              amount: f.amount,
+              type: f.type === "ADD" ? "DEBIT" : "CREDIT",
+              category: "capital"
+            });
+          }
         });
       }
       if (inv.id !=="admin_investor" && inv.rmasServiceCharge) {
@@ -460,14 +502,19 @@ export function getUnifiedTransactions(
         });
       }
 
-      const invInvs = investments.filter((i) => i.investorId === inv.id);
+      const invInvs = investments.filter(
+        (i) =>
+          i.investorId === inv.id ||
+          (inv.investorId && String(i.investorId).trim() === String(inv.investorId).trim()),
+      );
       invInvs.forEach((i) => {
         const business = businesses.find((b) => b.id === i.businessId);
+        const businessLabel = business?.name || "Business";
         transactions.push({
           id: `tx_${i.id}_inv`,
           date: i.startDate,
           title: `Investment Made`,
-          description: `In ${business?.name}`,
+          description: `In ${businessLabel}`,
           amount: i.amount,
           type:"DEBIT",
           category:"investment",
@@ -477,7 +524,7 @@ export function getUnifiedTransactions(
             id: `tx_${i.id}_ret`,
             date: i.payoutDetails.payoutDate,
             title: `Settlement Received`,
-            description: `From ${business?.name} (Net)`,
+            description: `From ${businessLabel} (Net)`,
             amount: i.payoutDetails.totalCredited,
             type:"CREDIT",
             category:"settlement",

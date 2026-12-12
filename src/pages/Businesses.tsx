@@ -36,7 +36,8 @@ const BlueVerifiedBadge = () =>
 
 
 export default function Businesses() {
-  const { state, dispatch } = useAppContext();
+  const { state, role, dispatch } = useAppContext();
+  const isBizOwner = role === "BUSINESS_OWNER";
 
   const [viewMode, setViewMode] = useState("list");
   const [searchTerm, setSearchTerm] = useState("");
@@ -45,6 +46,12 @@ export default function Businesses() {
 
   const [expandedBusinessId, setExpandedBusinessId] = useState(null);
   const [selectedBusinessId, setSelectedBusinessId] = useState(null);
+
+  useEffect(() => {
+    if (isBizOwner && viewMode === "list" && !selectedBusinessId && state.businesses.length === 1) {
+      setSelectedBusinessId(state.businesses[0].id);
+    }
+  }, [isBizOwner, viewMode, selectedBusinessId, state.businesses]);
 
   const [showOwnerSelect, setShowOwnerSelect] = useState(false);
   const [ownerSearch, setOwnerSearch] = useState("");
@@ -312,7 +319,7 @@ export default function Businesses() {
                             </div>{" "}
                           </div>
                           {/* Desktop View */}
-                          <div className="hidden md:grid grid-cols-[2fr_2fr_1fr_1fr_1fr] px-4 py-[10px] items-center border-b border-kite-border dark:border-[#2b2b2b]">
+                          <div className={`hidden md:grid ${isBizOwner ? "grid-cols-[2fr_2fr_1fr_1fr]" : "grid-cols-[2fr_2fr_1fr_1fr_1fr]"} px-4 py-[10px] items-center border-b border-kite-border dark:border-[#2b2b2b]`}>
                             {/* 1. BUSINESS NAME: Short name uppercase, Full name Capitalized words */}
                             <div className="flex flex-col justify-center overflow-hidden pr-4">
                               <div className="flex items-center">
@@ -342,9 +349,11 @@ export default function Businesses() {
                             </div>
 
                             {/* 4. Investors Count */}
-                            <div className="text-[14px] text-[#444444] dark:text-[#e0e0e0] font-medium">
-                              {uniqueInvestorsCount}
-                            </div>
+                            {!isBizOwner && (
+                              <div className="text-[14px] text-[#444444] dark:text-[#e0e0e0] font-medium">
+                                {uniqueInvestorsCount}
+                              </div>
+                            )}
 
                             {/* 5. TRIGGER AMOUNT & APPLY BUTTON */}
                             <div className="flex items-center justify-end gap-3">
@@ -358,7 +367,7 @@ export default function Businesses() {
                 }}
                 className="bg-[#387ed1] hover:bg-[#185ea5] text-white text-[12px] px-3 py-1 rounded font-medium transition-colors shadow-sm focus:outline-none flex-shrink-0">
                 
-                                Apply
+                                {isBizOwner ? "Open" : "Apply"}
                               </button>
                             </div>
                           </div>
@@ -480,7 +489,7 @@ export default function Businesses() {
                         </div>);
 
     });
-  }, [filteredBusinesses, businessStatsMap, state.investments, expandedBusinessId]);
+  }, [filteredBusinesses, businessStatsMap, state.investments, expandedBusinessId, isBizOwner]);
 
   return (
     <div className="w-full space-y-6 print:m-0 print:p-0 md:px-[12px] dark:md:bg-[#000000] min-h-screen">
@@ -512,31 +521,35 @@ export default function Businesses() {
                       <SlidersHorizontal className="w-5 h-5" />
                     </div>
                   </div>
-                  <div className="flex justify-end">
-                    <button onClick={startAddBusiness} className="flex items-center space-x-1.5 text-[#4184F3] font-medium text-[15px]">
-                      <Plus className="w-[18px] h-[18px]" />
-                      <span>Reg Company</span>
-                    </button>
-                  </div>
+                  {!isBizOwner && (
+                    <div className="flex justify-end">
+                      <button onClick={startAddBusiness} className="flex items-center space-x-1.5 text-[#4184F3] font-medium text-[15px]">
+                        <Plus className="w-[18px] h-[18px]" />
+                        <span>Reg Company</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="hidden md:flex px-4 pt-4 pb-4 flex-row justify-between items-center relative mb-0 bg-white dark:bg-kite-bg dark:md:bg-[#000000]">
                   <div className="flex flex-col md:flex-row w-full items-start md:items-center justify-between transition-all duration-300 gap-3 md:gap-0">
                     <div className="hidden md:block">
                       <h2 className="text-[13px] md:text-[14px] font-medium text-kite-text tracking-wider uppercase">
-                        My Businesses
+                        {isBizOwner ? "My Business" : "My Businesses"}
                       </h2>
                     </div>
                     <div className="flex flex-col md:flex-row items-start md:items-center w-full md:w-auto md:justify-end gap-2 md:gap-4">
-                      <div className="w-full md:w-auto pt-1 md:pt-0 pb-2 md:pb-0">
-                        <button
-                        onClick={startAddBusiness}
-                        className="flex items-center space-x-1.5 py-2 text-kite-blue font-medium text-[13px] md:text-[14px] hover:text-blue-600 transition-colors shadow-none">
-                        
-                          <Plus className="w-4 h-4" />
-                          <span>Register Business</span>
-                        </button>
-                      </div>
+                      {!isBizOwner && (
+                        <div className="w-full md:w-auto pt-1 md:pt-0 pb-2 md:pb-0">
+                          <button
+                          onClick={startAddBusiness}
+                          className="flex items-center space-x-1.5 py-2 text-kite-blue font-medium text-[13px] md:text-[14px] hover:text-blue-600 transition-colors shadow-none">
+                          
+                            <Plus className="w-4 h-4" />
+                            <span>Register Business</span>
+                          </button>
+                        </div>
+                      )}
                       {/* Search Container */}
                       <div className="w-full md:w-auto flex items-center justify-start md:justify-end pt-1 md:pt-0 h-[36px]">
                         <div
@@ -586,11 +599,11 @@ export default function Businesses() {
                 </div>
 
                 {/* DESKTOP HEADER */}
-                <div className="hidden md:grid grid-cols-[2fr_2fr_1fr_1fr_1fr] px-4 py-3 border-b border-kite-border dark:border-[#2b2b2b] text-[12px] font-semibold text-[#9b9b9b] dark:text-[#9b9b9b] uppercase tracking-wider bg-white dark:bg-kite-surface dark:md:bg-[#000000]">
+                <div className={`hidden md:grid ${isBizOwner ? "grid-cols-[2fr_2fr_1fr_1fr]" : "grid-cols-[2fr_2fr_1fr_1fr_1fr]"} px-4 py-3 border-b border-kite-border dark:border-[#2b2b2b] text-[12px] font-semibold text-[#9b9b9b] dark:text-[#9b9b9b] uppercase tracking-wider bg-white dark:bg-kite-surface dark:md:bg-[#000000]`}>
                   <div>Business Name</div>
                   <div>Owner Name</div>
                   <div>ID</div>
-                  <div>Investors</div>
+                  {!isBizOwner && <div>Investors</div>}
                   <div className="text-right">Trigger</div>
                 </div>
               </div>
@@ -611,7 +624,7 @@ export default function Businesses() {
             </div>
           </>
         }{" "}
-        {viewMode === "add-owner-choice" &&
+        {!isBizOwner && viewMode === "add-owner-choice" &&
         <div className="w-full max-w-xl mx-auto bg-transparent p-4 md:p-8 mt-4 md:mt-10 animate-fade-in flex flex-col items-center min-h-[60vh] justify-center">
             <h2 className="text-2xl md:text-3xl font-semibold mb-8 text-kite-text tracking-tight">Radhika Listed</h2>
             <div className="flex flex-col gap-4 w-full max-w-sm">
@@ -659,7 +672,7 @@ export default function Businesses() {
             </div>
           </div>
         }{" "}
-        {viewMode === "add-step-1" &&
+        {!isBizOwner && viewMode === "add-step-1" &&
 
         <div className="w-full max-w-xl md:max-w-full mx-auto md:mx-0 bg-transparent border-t md:border-t border-kite-border dark:border-kite-border p-4 md:p-8 mt-4 md:mt-0">
             <div className="flex items-center mb-6 md:mb-8 border-b border-kite-border dark:border-kite-border pb-4">
@@ -675,7 +688,7 @@ export default function Businesses() {
             <form onSubmit={handleNextStep} className="space-y-6">
               <div className="grid grid-cols-1 gap-2 md:gap-4">
                   {ownerMode === "existing" &&
-              <div className={`\${mobileStep === 1 ? "block" : "hidden"} md:block relative w-full mb-6 ${showOwnerSelect ? 'z-[60]' : 'z-20'}`}>
+              <div className={`${mobileStep === 1 ? "block" : "hidden"} md:block relative w-full mb-6 ${showOwnerSelect ? 'z-[60]' : 'z-20'}`}>
                       <input
                   type="text"
                   placeholder=" "
@@ -821,7 +834,7 @@ export default function Businesses() {
                   </div>
 
                   {ownerMode === "new" &&
-              <div className={`\${mobileStep === 2 ? "block" : "hidden"} md:block relative w-full mb-6 ${showInvestorSelect ? 'z-[60]' : 'z-10'}`}>
+              <div className={`${mobileStep === 2 ? "block" : "hidden"} md:block relative w-full mb-6 ${showInvestorSelect ? 'z-[60]' : 'z-10'}`}>
                       <div className="flex justify-end items-center mb-1">
                         <button
                     type="button"
@@ -1161,7 +1174,7 @@ export default function Businesses() {
           </div>
         }
         
-        {viewMode === "add-step-2" &&
+        {!isBizOwner && viewMode === "add-step-2" &&
         <div className="w-full max-w-xl md:max-w-full mx-auto md:mx-0 bg-transparent border-t md:border-t border-kite-border dark:border-kite-border p-4 md:p-8 mt-4 md:mt-0">
             <div className="flex items-center mb-6 md:mb-8 border-b border-kite-border dark:border-kite-border pb-4">
               <button

@@ -1,9 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { useAppContext } from "../utils/AppContext";
 import { useTheme } from "../utils/ThemeContext";
-import { Search, ChevronUp, ChevronDown } from "lucide-react";
-import { useMarketSimulation } from "../utils/MarketSimulationContext";
-import { getBaseMarketTrend, getCurrentMarketPrice } from "../utils/marketSimulator";
+import { Search } from "lucide-react";
 import { getMarketTimeContext } from "../utils/marketTiming";
 import AddInvestmentModal from "./AddInvestmentModal";
 
@@ -92,8 +90,8 @@ const LiveSidebarValue = React.memo(({ name, originalPrice, baseAmount, isOpen, 
 });
 
 export default function BusinessSidebar() {
-  const { state } = useAppContext();
-  const { marketState } = useMarketSimulation();
+  const { state, role } = useAppContext();
+  const isBizOwner = role === "BUSINESS_OWNER";
   const timeCtx = getMarketTimeContext(state.settings);
   const isMarketOpen = timeCtx.isOpen;
 
@@ -101,16 +99,20 @@ export default function BusinessSidebar() {
   const [showInvestModal, setShowInvestModal] = useState(false);
   const [investBusinessId, setInvestBusinessId] = useState("");
 
-  const filteredBusinesses = useMemo(() => state.businesses.filter(b =>
-    b.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    b.shortName?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    b.ownerName.toLowerCase().includes(searchTerm.toLowerCase())
-  ), [state.businesses, searchTerm]);
+  const filteredBusinesses = useMemo(() => {
+    const term = searchTerm.toLowerCase();
+    return state.marketWatchlist.filter(b =>
+      b.name.toLowerCase().includes(term) ||
+      (b.shortName || "").toLowerCase().includes(term) ||
+      (b.ownerName || "").toLowerCase().includes(term)
+    );
+  }, [state.marketWatchlist, searchTerm]);
 
   const handleRowClick = useCallback((businessId: string) => {
+    if (isBizOwner) return;
     setInvestBusinessId(businessId);
     setShowInvestModal(true);
-  }, []);
+  }, [isBizOwner]);
 
   const handleModalClose = useCallback(() => {
     setShowInvestModal(false);
@@ -141,14 +143,13 @@ export default function BusinessSidebar() {
         ) : (
           <div className="flex flex-col">
             {filteredBusinesses.map((business) => {
-              const overallTrend = marketState.trends[business.id] ?? business.interestRate;
-              const displayAmount = getCurrentMarketPrice(business, state.investments);
+              const displayAmount = business.displayAmount;
               return (
                 <div
                   key={business.id}
                   style={{ padding: "10px 12px" }}
-                  className="cursor-pointer border-b border-kite-border dark:border-[#2b2b2b] hover:bg-gray-50 md:dark:hover:bg-[#000000] transition-colors group bg-white dark:bg-kite-surface md:dark:bg-[#000000]"
-                  onClick={() => handleRowClick(business.id)}
+                  className={`${isBizOwner ? "cursor-default" : "cursor-pointer"} border-b border-kite-border dark:border-[#2b2b2b] hover:bg-gray-50 md:dark:hover:bg-[#000000] transition-colors group bg-white dark:bg-kite-surface md:dark:bg-[#000000]`}
+                  onClick={isBizOwner ? undefined : () => handleRowClick(business.id)}
                 >
                   <LiveSidebarValue name={business.shortName ? business.shortName.toUpperCase() : business.name} originalPrice={business.triggerAmount || 100} baseAmount={displayAmount} isOpen={isMarketOpen} photoUrl={business.photoUrl} />
                 </div>
@@ -158,11 +159,14 @@ export default function BusinessSidebar() {
         )}
       </div>
 
-      <AddInvestmentModal 
-        isOpen={showInvestModal}
-        onClose={handleModalClose}
-        initialBusinessId={investBusinessId}
-      />
+      {!isBizOwner && (
+        <AddInvestmentModal 
+          isOpen={showInvestModal}
+          onClose={handleModalClose}
+          initialBusinessId={investBusinessId}
+          initialInvestorId={role === "INVESTOR" ? state.investors[0]?.id : undefined}
+        />
+      )}
     </div>
   );
 }

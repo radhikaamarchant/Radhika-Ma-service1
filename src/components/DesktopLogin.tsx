@@ -4,16 +4,35 @@ import { Logo } from './Logo';
 import { generateAppCode } from '../utils/totp';
 import { Loader2 } from 'lucide-react';
 
-export const DesktopLogin = ({ onLogin }: { onLogin: (userId: string) => void }) => {
+import { authenticatePortalLogin } from '../utils/authLogin';
+import { isAdminUser, normalizeAdminAccountUser } from '../utils/roleAccess';
+import { AppUser } from '../types';
+
+export const DesktopLogin = ({ onLogin }: { onLogin: (userId: string, resolvedUser?: AppUser) => void }) => {
   const { state } = useAppContext();
   const savedUserId = localStorage.getItem("loggedInUserId");
-  const [step, setStep] = useState(savedUserId ? 'code' : 'userid_password');
+  const isSaved2FAEligible = Boolean(
+    savedUserId && !savedUserId.startsWith("biz_") && !savedUserId.startsWith("inv_")
+  );
+  const [step, setStep] = useState(isSaved2FAEligible ? 'code' : 'userid_password');
   
-  const [userId, setUserId] = useState(savedUserId ? savedUserId : "");
+  const [userId, setUserId] = useState(isSaved2FAEligible && savedUserId ? savedUserId : "");
+  const [pendingUser, setPendingUser] = useState<AppUser | null>(null);
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+
+  const findAdminCollectionUser = (identifier: string): AppUser | undefined => {
+    const clean = identifier.trim().toLowerCase();
+    if (!clean) return undefined;
+    const found = state.users.find(
+      (u) =>
+        String(u.id || "").trim().toLowerCase() === clean ||
+        String(u.userId || "").trim().toLowerCase() === clean
+    );
+    return found ? normalizeAdminAccountUser(found) : undefined;
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -22,20 +41,39 @@ export const DesktopLogin = ({ onLogin }: { onLogin: (userId: string) => void })
     
     try {
       if (step === 'userid_password') {
-         if (userId === "admin" && password === "admin") {
-           setUserId("admin");
-           setStep('code');
-           return;
-         }
-         const user = state.users.find(u => (u.userId === userId || u.email === userId) && u.password === password);
-         if (user) {
-           setUserId(user.userId);
-           setStep('code');
-         } else {
-           setError("Invalid User ID or Password");
-         }
+        const result = await authenticatePortalLogin({
+          identifier: userId,
+          secret: password,
+          users: state.users,
+        });
+
+        if (result.kind === "admin") {
+          setPendingUser(null);
+          setUserId("admin");
+          setStep('code');
+          return;
+        }
+
+        if (result.kind === "user_account") {
+          const normalizedUser = normalizeAdminAccountUser(result.user);
+          if (result.requiresAppCode) {
+            setPendingUser(normalizedUser);
+            setUserId(normalizedUser.userId || result.userId);
+            setStep('code');
+          } else {
+            onLogin(result.userId, normalizedUser);
+          }
+          return;
+        }
+
+        if (result.kind === "business_owner" || result.kind === "investor") {
+          onLogin(result.userId, result.user);
+          return;
+        }
+
+        setError("Invalid ID or Bank IFSC Code");
       } else if (step === 'code') {
-         if (userId === "admin") {
+         if (userId.trim().toLowerCase() === "admin") {
            const expectedCode = generateAppCode("admin");
            if (code === expectedCode) {
              onLogin("admin");
@@ -45,11 +83,12 @@ export const DesktopLogin = ({ onLogin }: { onLogin: (userId: string) => void })
              return;
            }
          }
-         const user = state.users.find(u => u.id === userId || u.userId === userId);
+         const user = pendingUser || findAdminCollectionUser(userId);
          if (user) {
-           const expectedCode = generateAppCode(user.userId);
+           const normalizedUser = normalizeAdminAccountUser(user);
+           const expectedCode = generateAppCode(normalizedUser.userId || normalizedUser.id || userId);
            if (code === expectedCode) {
-             onLogin(user.id || user.userId);
+             onLogin(normalizedUser.id || normalizedUser.userId || userId, normalizedUser);
            } else {
              setError("Invalid App Code");
            }
@@ -57,14 +96,17 @@ export const DesktopLogin = ({ onLogin }: { onLogin: (userId: string) => void })
            setStep('userid_password');
          }
       }
+    } catch (err) {
+      console.error("Login error:", err);
+      setError("Unable to verify login. Please try again.");
     } finally {
       setIsLoading(false);
     }
   };
 
-  let user = state.users.find(u => u.id === userId || u.userId === userId);
+  let user = pendingUser || findAdminCollectionUser(userId);
   let adminProfile = null;
-  if (userId === "admin" || (user && user.role === "CEO")) {
+  if (userId.trim().toLowerCase() === "admin" || isAdminUser(user)) {
      try {
        const saved = localStorage.getItem("adminProfile");
        if (saved) adminProfile = JSON.parse(saved);
@@ -97,7 +139,7 @@ export const DesktopLogin = ({ onLogin }: { onLogin: (userId: string) => void })
                    type="text" 
                    className="w-full bg-transparent border-b border-[#444444] py-2 focus:border-[#DF514C] dark:border-[#E25F5B] focus:outline-none transition-colors text-white"
                    value={userId}
-                   onChange={e => setUserId(e.target.value)}
+                   onChange={e => { setUserId(e.target.value); setError(""); }}
                    required
                  />
                </div>
@@ -107,14 +149,14 @@ export const DesktopLogin = ({ onLogin }: { onLogin: (userId: string) => void })
                    type="password" 
                    className="w-full bg-transparent border-b border-[#444444] py-2 focus:border-[#DF514C] dark:border-[#E25F5B] focus:outline-none transition-colors text-white"
                    value={password}
-                   onChange={e => setPassword(e.target.value)}
+                   onChange={e => { setPassword(e.target.value); setError(""); }}
                    required
                  />
                </div>
-               {error && <div className="text-[#DF514C] dark:text-[#E25F5B] text-sm">{error}</div>}
                <button type="submit" disabled={isLoading} className="w-full bg-[#FF5722] hover:bg-[#FF5722] text-white font-medium py-3 rounded transition-colors mt-4 flex justify-center items-center disabled:opacity-100 disabled:pointer-events-none">
                  {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : "Login"}
                </button>
+               {error && <div role="alert" className="text-[#DF514C] dark:text-[#E25F5B] text-sm font-medium text-center mt-2">{error}</div>}
                <div className="mt-6 text-center">
                  <span className="text-[#999999] text-[13px] hover:text-white cursor-pointer">Forgot user ID or password?</span>
                </div>

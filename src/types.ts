@@ -3,9 +3,28 @@ export type AuthorityType =
   |"Trust Authorities"
   |"Business Authorities";
 
+export type CanonicalUserRole = "ADMIN" | "BUSINESS_OWNER" | "INVESTOR";
+
+export interface MarketWatchlistItem {
+  id: string;
+  businessId: string;
+  name: string;
+  shortName?: string;
+  ownerName?: string;
+  photoUrl?: string;
+  triggerAmount?: number;
+  increaseMarket?: number;
+  downMarket?: number;
+  interestRate: number;
+  status: "pending" | "listed" | "funded";
+  displayAmount: number;
+}
+
 export interface Business {
   id: string;
   businessId: string;
+  ownerUserId?: string;
+  ownerUid?: string;
   name: string;
   shortName?: string;
   ownerName: string;
@@ -137,6 +156,8 @@ export interface SubsidyInvestorSlipRecord {
 export interface Investor {
   id: string;
   investorId: string;
+  ownerUserId?: string;
+  ownerUid?: string;
   name: string;
   shortName?: string;
   photoUrl?: string;
@@ -152,7 +173,22 @@ export interface Investor {
   rmasServiceCharge: number;
   bio?: string;
   availableMargin?: number;
-  fundHistory?: { id: string; amount: number; type: "ADD" | "WITHDRAW"; date: string; category?: string; description?: string; }[];
+  fundHistory?: {
+    id: string;
+    amount: number;
+    type: "ADD" | "WITHDRAW";
+    date: string;
+    category?: string;
+    description?: string;
+    title?: string;
+    recipientId?: string;
+    recipientInvestorId?: string;
+    recipientName?: string;
+    senderId?: string;
+    senderInvestorId?: string;
+    senderName?: string;
+    utr?: string;
+  }[];
   address?: {
     flatHouse?: string;
     residentHouseName?: string;
@@ -166,6 +202,10 @@ export interface Investment {
   id: string;
   businessId: string;
   investorId: string;
+  businessOwnerUserId?: string;
+  businessOwnerUid?: string;
+  investorOwnerUserId?: string;
+  investorOwnerUid?: string;
   amount: number;
   quantity?: number;
   timePeriodMonths: number;
@@ -188,14 +228,23 @@ export interface Investment {
 
 export interface AppUser {
   id: string; // Firebase Auth UID or custom ID
+  uid?: string; // Firebase Auth UID when linked
   userId?: string; // e.g., RMAS109
   password?: string;
   name: string;
   shortName?: string;
   photoUrl?: string;
   email: string;
-  role: "CEO" | "EMPLOYEE" | "BUSINESS_OWNER" | "INVESTOR";
+  role: "ADMIN" | "CEO" | "EMPLOYEE" | "BUSINESS_OWNER" | "INVESTOR";
   fund?: number; // Optional fund tracking
+  linkedBusinessId?: string;
+  linkedBusinessIds?: string[];
+  linkedBusinessCode?: string;
+  linkedInvestorId?: string;
+  linkedInvestorIds?: string[];
+  linkedInvestorCode?: string;
+  isActive?: boolean;
+  createdAt?: string;
 }
 
 export type View =

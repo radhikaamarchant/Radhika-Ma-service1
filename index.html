@@ -4,7 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="theme-color" id="app-theme-color" content="#FFFFFF" />
     <link rel="manifest" href="/manifest.json" />
     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
     <link rel="apple-touch-icon" href="/logo.svg" />
@@ -15,18 +16,15 @@
           try {
             var theme = localStorage.getItem('theme');
             var isDark = theme === 'dark' || (theme !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-            var metaThemeColor = document.createElement('meta');
-            metaThemeColor.name = 'theme-color';
+            var metaThemeColor = document.getElementById('app-theme-color');
             if (isDark) {
               document.documentElement.classList.add('dark');
-              var style = document.createElement('style');
-              style.textContent = 'body, html { background-color: #18222F !important; }';
-              document.head.appendChild(style);
-              metaThemeColor.content = '#18222F';
+              document.documentElement.style.backgroundColor = '#000000';
+              if (metaThemeColor) metaThemeColor.setAttribute('content', '#000000');
             } else {
-              metaThemeColor.content = '#FFFFFF';
+              document.documentElement.style.backgroundColor = '#FFFFFF';
+              if (metaThemeColor) metaThemeColor.setAttribute('content', '#FFFFFF');
             }
-            document.head.appendChild(metaThemeColor);
           } catch (e) {}
         }
       })();

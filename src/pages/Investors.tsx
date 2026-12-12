@@ -78,7 +78,10 @@ const getDayChangePct = (bizId: string) => {
 };
 
 export default function Investors() {
-  const { state, dispatch } = useAppContext();
+  const { state, role, dispatch } = useAppContext();
+  const isInvestor = role === "INVESTOR";
+  const isBizOwner = role === "BUSINESS_OWNER";
+  const isAdmin = !role || role === "ADMIN";
   const { marketState } = useMarketSimulation();
   const statsMap = getVerificationStats(state.businesses, state.investments);
   const [viewMode, setViewMode] = useState<ViewMode>("list");
@@ -100,10 +103,28 @@ export default function Investors() {
       searchInputRef.current.focus();
     }
   }, [isSearchExpanded]);
+
   // Withdraw State
   const [selectedInvestor, setSelectedInvestor] = useState<Investor | null>(
     null
   );
+  useEffect(() => {
+    if (isInvestor && viewMode === "list" && !selectedInvestor && state.investors.length === 1) {
+      setSelectedInvestor(state.investors[0]);
+      setViewMode("investor-detail");
+    } else if (
+      (viewMode === "investor-detail" || viewMode === "withdraw-list") &&
+      selectedInvestor &&
+      !state.investors.some((i) => i.id === selectedInvestor.id)
+    ) {
+      if (isInvestor && state.investors.length === 1) {
+        setSelectedInvestor(state.investors[0]);
+      } else {
+        setSelectedInvestor(null);
+        setViewMode("list");
+      }
+    }
+  }, [isInvestor, viewMode, selectedInvestor, state.investors]);
   const [selectedInvestments, setSelectedInvestments] = useState<Investment[]>(
     []
   );
@@ -159,7 +180,7 @@ export default function Investors() {
   useMobileBackNavigation(viewMode === "banking-record", () =>
   setViewMode("list")
   );
-  useMobileBackNavigation(viewMode === "investor-detail", () => {
+  useMobileBackNavigation(viewMode === "investor-detail" && (!isInvestor || state.investors.length > 1), () => {
     setViewMode("list");
     setSelectedInvestor(null);
   });
@@ -193,7 +214,11 @@ export default function Investors() {
 
   const investorsWithStats = useMemo(() => uniqueInvestors.
   map((i) => {
-    const userInvs = investmentsByInvestor.get(i.id) || [];
+    const byDocId = investmentsByInvestor.get(i.id) || [];
+    const byCode = i.investorId && String(i.investorId).trim() !== i.id
+      ? investmentsByInvestor.get(String(i.investorId).trim()) || []
+      : [];
+    const userInvs = byCode.length > 0 ? Array.from(new Set([...byDocId, ...byCode])) : byDocId;
     const activeInvs = userInvs.filter((inv) => inv.status !== "completed");
     let totalAmountInvested = activeInvs.reduce(
       (sum, inv) => sum + inv.amount,
@@ -253,7 +278,7 @@ export default function Investors() {
     const term = deferredSearchTerm.toLowerCase();
     return investorsWithStats.filter((i) =>
       (i.name || "").toLowerCase().includes(term) ||
-      i.investorId.includes(term)
+      String(i.investorId || "").toLowerCase().includes(term)
     );
   }, [investorsWithStats, deferredSearchTerm]);
 
@@ -265,12 +290,11 @@ export default function Investors() {
   };
   const startAddInvestor = () => {
     let defaultServiceCharge = "";
-    if (state.settings && state.settings.formDataRegistration) {
-      if (state.settings.formDataRegistration.type === "amount") {
-        defaultServiceCharge = String(
-          state.settings.formDataRegistration.value
-        );
-      }
+    const regSetting =
+      state.settings?.newInvestorRegistration ||
+      (state.settings as any)?.formDataRegistration;
+    if (regSetting && regSetting.type === "amount") {
+      defaultServiceCharge = String(regSetting.value);
     }
     setFormData({
       ...formData,
@@ -287,19 +311,19 @@ export default function Investors() {
   useKeyboardShortcuts(
     {
       enter: (e) => {
-        if (viewMode === "add-step-1" && formData.name && formData.phone) {
+        if (viewMode === "add-step-1" && formData.name.trim()) {
           e.preventDefault();
           handleNextStep(e as any);
         }
       },
       "shift+enter": (e) => {
-        if (viewMode === "add-step-1" && formData.name && formData.phone) {
+        if (viewMode === "add-step-1" && formData.name.trim()) {
           e.preventDefault();
           handleNextStep(e as any);
         }
       },
       shift: (e) => {
-        if (viewMode === "add-step-1" && formData.name && formData.phone) {
+        if (viewMode === "add-step-1" && formData.name.trim()) {
           e.preventDefault();
           handleNextStep(e as any);
         }
@@ -595,7 +619,14 @@ export default function Investors() {
                 }} /> :
 
 
-              <div className="w-[42px] h-[42px] md:w-8 md:h-8 rounded-full bg-kite-blue/10 dark:bg-kite-blue/20 text-kite-blue flex items-center justify-center overflow-hidden border border-kite-border-soft flex-shrink-0">
+              <div
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSelectedPreviewInvestor(investor);
+                  setPreviewHistory([investor]);
+                }}
+                className="w-[42px] h-[42px] md:w-8 md:h-8 rounded-full bg-kite-blue/10 dark:bg-kite-blue/20 text-kite-blue flex items-center justify-center overflow-hidden border border-kite-border-soft flex-shrink-0 cursor-pointer">
                                   <span className="text-[14px] md:text-[12px] font-normal">
                                     {(() => {
                     const n = investor.shortName || investor.name || "";
@@ -657,7 +688,14 @@ export default function Investors() {
                 }} /> :
 
 
-              <div className="w-8 h-8 md:w-12 md:h-12 rounded-full bg-kite-blue/10 dark:bg-kite-blue/20 text-kite-blue flex items-center justify-center overflow-hidden border border-kite-border-soft flex-shrink-0">
+              <div
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSelectedPreviewInvestor(investor);
+                  setPreviewHistory([investor]);
+                }}
+                className="w-8 h-8 md:w-12 md:h-12 rounded-full bg-kite-blue/10 dark:bg-kite-blue/20 text-kite-blue flex items-center justify-center overflow-hidden border border-kite-border-soft flex-shrink-0 cursor-pointer">
                                   <span className="text-[14px] md:text-[18px] font-normal">
                                     {(() => {
                     const n = investor.shortName || investor.name || "";
@@ -730,18 +768,26 @@ export default function Investors() {
             setViewMode("list");
             setSelectedInvestor(null);
           }}
-          onWithdraw={(invs) => {
-            if (invs && invs.length > 0) {
+          onWithdraw={(isAdmin || isInvestor) ? (invs) => {
+            if (!isInvestor && Array.isArray(invs) && invs.length > 0) {
               handleCreditInvestorClick(invs);
             } else {
               handleWithdrawClick(selectedInvestor);
             }
-          }}
-          onBuyClick={(investment: any) => {
-            setAddModalBusinessId(investment.businessId);
-            setAddModalInvestorId(investment.investorId);
+          } : undefined}
+          onBuyClick={(isAdmin || isInvestor) ? (investment: any) => {
+            const targetBizId = investment?.businessId || state.businesses[0]?.id || "";
+            if (typeof window !== "undefined" && window.innerWidth < 768) {
+              if (targetBizId) {
+                sessionStorage.setItem("mobileAddInvestmentBusinessId", targetBizId);
+              }
+              window.dispatchEvent(new Event("mobileNavigateToInvestments"));
+              return;
+            }
+            setAddModalBusinessId(targetBizId);
+            setAddModalInvestorId(investment?.investorId || selectedInvestor.id);
             setShowAddForm(true);
-          }} />
+          } : undefined} />
 
         }{" "}
         <div className={viewMode === "list" ? "w-full block" : "w-full hidden"}>
@@ -764,23 +810,26 @@ export default function Investors() {
                       <SlidersHorizontal className="w-5 h-5" />
                     </div>
                   </div>
+                  {!isInvestor && !isBizOwner && (
                   <div className="flex justify-end">
                     <button onClick={startAddInvestor} className="flex items-center space-x-1.5 text-[#4184F3] font-medium text-[15px]">
                       <Plus className="w-[18px] h-[18px]" />
                       <span>New Investor</span>
                     </button>
                   </div>
+                  )}
                 </div>
 
                 <div className="hidden md:flex px-4 pt-4 pb-4 flex-row justify-between items-center relative mb-0">
                 <div className="flex flex-col md:flex-row w-full items-start md:items-center justify-between transition-all duration-300 gap-3 md:gap-0">
                   <div className="hidden md:block">
                     <h2 className="text-[13px] md:text-[14px] font-medium text-kite-text tracking-wider uppercase">
-                      My Investors
+                      {isBizOwner ? "My Investor" : "My Investors"}
                     </h2>
                   </div>
                   <div className="flex flex-col md:flex-row items-start md:items-center w-full md:w-auto md:justify-end gap-2 md:gap-4">
                     {/* Action Button (Top on mobile, left of search on desktop) */}
+                    {!isInvestor && !isBizOwner && (
                     <div className="w-full md:w-auto pt-1 md:pt-0 pb-2 md:pb-0">
                       <button
                         onClick={startAddInvestor}
@@ -790,6 +839,7 @@ export default function Investors() {
                         <span>New Investor</span>
                       </button>
                     </div>
+                    )}
                     {/* Search Container (Bottom on mobile, right on desktop) */}
                     <div className="w-full md:w-auto flex items-center justify-start md:justify-end pt-1 md:pt-0 h-[36px]">
                       {!isSearchExpanded ?
@@ -870,7 +920,7 @@ export default function Investors() {
             </div>{" "}
           </div>
         </div>{" "}
-        {viewMode === "add-step-1" &&
+        {!isInvestor && !isBizOwner && viewMode === "add-step-1" &&
         <div className="w-full max-w-xl mx-auto bg-transparent border-t md:border-t border-kite-border p-4 md:p-8 animate-fade-in mt-4 md:mt-6 relative overflow-hidden flex flex-col">
             <div className="absolute top-0 left-0 right-0 h-1 bg-gray-100">
               <div className="h-full bg-kite-blue w-1/2 transition-all duration-300"></div>
@@ -1065,7 +1115,7 @@ export default function Investors() {
             </form>
           </div>
         }
-        {viewMode === "add-step-2" &&
+        {!isInvestor && !isBizOwner && viewMode === "add-step-2" &&
         <div className="w-full max-w-xl mx-auto bg-transparent border-t md:border-t border-kite-border p-4 md:p-8 animate-fade-in mt-4 md:mt-6 relative overflow-hidden flex flex-col">
             <div className="absolute top-0 left-0 right-0 h-1 bg-gray-100">
               <div className="h-full bg-kite-blue w-full transition-all duration-300"></div>
@@ -1308,14 +1358,16 @@ export default function Investors() {
           const sfProFont =
           '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
 
+          const matchesSelectedInvestor = (i: Investment) =>
+            i.investorId === selectedInvestor.id ||
+            (selectedInvestor.investorId &&
+              String(i.investorId).trim() === String(selectedInvestor.investorId).trim());
+
           const activeInvs = state.investments.filter(
-            (i) =>
-            i.investorId === selectedInvestor.id && i.status === "active"
+            (i) => matchesSelectedInvestor(i) && i.status === "active"
           );
           const completedInvs = state.investments.filter(
-            (i) =>
-            i.investorId === selectedInvestor.id &&
-            i.status === "completed"
+            (i) => matchesSelectedInvestor(i) && i.status === "completed"
           );
 
           const groupedActive = activeInvs.reduce(
@@ -1404,15 +1456,29 @@ export default function Investors() {
             }
           );
 
-          // Fetch IPO Applications from localStorage
-          const savedBidsApps = localStorage.getItem("bids_applications");
-          const bidsApps = savedBidsApps ?
-          JSON.parse(savedBidsApps).filter(
-            (a: any) => a.investorId === selectedInvestor.id
-          ) :
-          [];
-          const savedIpos = localStorage.getItem("bids_ipos");
-          const allIpos = savedIpos ? JSON.parse(savedIpos) : [];
+          // Fetch IPO Applications from localStorage safely
+          let parsedBidsApps: any[] = [];
+          try {
+            const savedBidsApps = localStorage.getItem("bids_applications");
+            const raw = savedBidsApps ? JSON.parse(savedBidsApps) : [];
+            if (Array.isArray(raw)) parsedBidsApps = raw;
+          } catch {
+            parsedBidsApps = [];
+          }
+          const bidsApps = parsedBidsApps.filter(
+            (a: any) =>
+              a?.investorId === selectedInvestor.id ||
+              (selectedInvestor.investorId &&
+                String(a?.investorId || "").trim() === String(selectedInvestor.investorId).trim())
+          );
+          let allIpos: any[] = [];
+          try {
+            const savedIpos = localStorage.getItem("bids_ipos");
+            const rawIpos = savedIpos ? JSON.parse(savedIpos) : [];
+            if (Array.isArray(rawIpos)) allIpos = rawIpos;
+          } catch {
+            allIpos = [];
+          }
           // Active IPO apps (Not listed, not cancelled, not refunded)
           const activeBidsApps = bidsApps.filter(
             (a: any) =>
@@ -2299,72 +2365,186 @@ export default function Investors() {
               </div>);
 
         })()}
-        {viewMode === "withdraw-calc" &&
+        {!isInvestor && viewMode === "withdraw-calc" &&
         selectedInvestor &&
         selectedInvestments.length > 0 &&
-        <div className="p-4 md:p-6 w-full bg-white dark:bg-kite-surface border border-kite-border rounded-sm mt-4 md:mt-8 animate-fade-in">
+        (() => {
+          const totalPrincipal = selectedInvestments.reduce((sum, inv) => sum + inv.amount, 0);
+          const { totalProfit, marketTrend: livePct } = calculateProfit();
+          const finalPayout = calculateFinalPayout();
+          const burden = calculateBusinessBurden();
+          return (
+            <div className="p-4 md:p-6 w-full bg-white dark:bg-kite-surface border border-kite-border rounded-sm mt-4 md:mt-8 animate-fade-in">
               <div className="flex justify-between items-center mb-4 border-b border-kite-border pb-4">
-                <h3 className="text-[14px] md:text-[15px] font-medium text-kite-text uppercase">
-                  Withdrawal Calculation
-                </h3>
+                <div>
+                  <h3 className="text-[14px] md:text-[15px] font-medium text-kite-text uppercase">
+                    Withdrawal Calculation
+                  </h3>
+                  <p className="text-[12px] text-kite-text-light mt-0.5">
+                    {selectedInvestor.name} • {business?.shortName || business?.name || "Business"}
+                  </p>
+                </div>
                 <button
-              onClick={() => setViewMode("withdraw-list")}
-              className="text-gray-700 hover:text-gray-700 font-medium text-[13px] md:text-[14px]">
-              
+                  type="button"
+                  onClick={() => setViewMode("withdraw-list")}
+                  className="text-kite-text-light hover:text-kite-text font-medium text-[13px] md:text-[14px]"
+                >
                   Back
                 </button>
               </div>
-              <form onSubmit={goToBanking} className="space-y-4">
-                <div className="text-[13px] md:text-[14px] text-kite-text">
-                  Please review calculation details before proceeding to bank
-                  transfer.
+              <form onSubmit={goToBanking} className="space-y-5">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3 bg-kite-bg p-3 md:p-4 border border-kite-border rounded-sm">
+                  <div>
+                    <p className="text-[11px] uppercase text-kite-text-light">Principal</p>
+                    <p className="text-[14px] font-medium text-kite-text mt-0.5">{formatINR(totalPrincipal)}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] uppercase text-kite-text-light">Live Profit ({livePct >= 0 ? "+" : ""}{livePct.toFixed(2)}%)</p>
+                    <p className={`text-[14px] font-medium mt-0.5 ${totalProfit >= 0 ? "text-[#4CAF50] dark:text-[#5B9A5D]" : "text-[#DF514C] dark:text-[#E25F5B]"}`}>
+                      {totalProfit >= 0 ? "+" : ""}{formatINR(totalProfit)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] uppercase text-kite-text-light">Business Pays</p>
+                    <p className="text-[14px] font-medium text-kite-text mt-0.5">{formatINR(burden.businessPays)}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] uppercase text-kite-text-light">Net Payout</p>
+                    <p className="text-[15px] font-semibold text-kite-blue mt-0.5">{formatINR(finalPayout)}</p>
+                  </div>
                 </div>
-                <div className="pt-4">
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-[11px] uppercase text-kite-text-light mb-1">
+                      Completed Months (Committed: {withdrawFormData.committedMonths})
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      className="w-full border border-kite-border rounded-sm px-3 py-2 text-[14px] bg-transparent text-kite-text focus:border-kite-blue outline-none"
+                      value={withdrawFormData.completedMonths}
+                      onChange={(e) =>
+                        setWithdrawFormData({ ...withdrawFormData, completedMonths: e.target.value })
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] uppercase text-kite-text-light mb-1">
+                      RMAS Commission (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      placeholder="0.00"
+                      className="w-full border border-kite-border rounded-sm px-3 py-2 text-[14px] bg-transparent text-kite-text focus:border-kite-blue outline-none"
+                      value={withdrawFormData.rmasCommission}
+                      onChange={(e) =>
+                        setWithdrawFormData({ ...withdrawFormData, rmasCommission: e.target.value })
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] uppercase text-kite-text-light mb-1">
+                      Happy Income Tax (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      placeholder="0.00"
+                      className="w-full border border-kite-border rounded-sm px-3 py-2 text-[14px] bg-transparent text-kite-text focus:border-kite-blue outline-none"
+                      value={withdrawFormData.happyIncomeTax}
+                      onChange={(e) =>
+                        setWithdrawFormData({ ...withdrawFormData, happyIncomeTax: e.target.value })
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-2 flex justify-end gap-3">
                   <button
-                type="submit"
-                className="bg-blue-500 hover:bg-blue-600 text-white px-6 py-2 rounded font-medium text-[13px] md:text-[14px]">
-                
+                    type="button"
+                    onClick={() => setViewMode("withdraw-list")}
+                    className="px-5 py-2 border border-kite-border rounded text-[13px] md:text-[14px] text-kite-text"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="bg-[#387ED1] hover:bg-blue-600 text-white px-6 py-2 rounded font-medium text-[13px] md:text-[14px]"
+                  >
                     Proceed to Bank Transfer →
                   </button>
                 </div>
               </form>
             </div>
-        }
-        {viewMode === "withdraw-bank" &&
+          );
+        })()}
+        {!isInvestor && viewMode === "withdraw-bank" &&
         selectedInvestor &&
         selectedInvestments.length > 0 &&
-        <div className="p-4 md:p-6 w-full bg-white dark:bg-kite-surface border border-kite-border rounded-sm mt-4 md:mt-8 animate-fade-in">
+        (() => {
+          const finalPayout = calculateFinalPayout();
+          const burden = calculateBusinessBurden();
+          return (
+            <div className="p-4 md:p-6 w-full bg-white dark:bg-kite-surface border border-kite-border rounded-sm mt-4 md:mt-8 animate-fade-in">
               <div className="flex justify-between items-center mb-4 border-b border-kite-border pb-4">
                 <h3 className="text-[14px] md:text-[15px] font-medium text-kite-text uppercase">
                   Bank Transfer Confirmation
                 </h3>
                 <button
-              onClick={() => setViewMode("withdraw-calc")}
-              className="text-gray-700 hover:text-gray-700 font-medium text-[13px] md:text-[14px]">
-              
+                  type="button"
+                  onClick={() => setViewMode("withdraw-calc")}
+                  className="text-kite-text-light hover:text-kite-text font-medium text-[13px] md:text-[14px]"
+                >
                   Back
                 </button>
               </div>
               <div className="space-y-4">
-                <div className="text-[13px] md:text-[14px] text-kite-text">
-                  Confirm that funds have been successfully transferred to the
-                  investor's bank account.
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 bg-kite-bg border border-kite-border rounded-sm">
+                  <div>
+                    <p className="text-[11px] uppercase text-kite-text-light mb-1">Beneficiary Bank Details</p>
+                    <p className="text-[14px] font-medium text-kite-text">{selectedInvestor.bankDetails?.accountHolderName || selectedInvestor.name}</p>
+                    <p className="text-[13px] text-kite-text-light">{selectedInvestor.bankDetails?.bankName || "N/A"}</p>
+                    <p className="text-[13px] font-mono text-kite-text">A/C: {selectedInvestor.bankDetails?.accountNumber || "N/A"}</p>
+                    <p className="text-[13px] font-mono text-kite-text">IFSC: {selectedInvestor.bankDetails?.ifscCode || "N/A"}</p>
+                  </div>
+                  <div className="md:text-right">
+                    <p className="text-[11px] uppercase text-kite-text-light mb-1">Final Payout Summary</p>
+                    <p className="text-[22px] font-semibold text-[#4CAF50] dark:text-[#5B9A5D]">{formatINR(finalPayout)}</p>
+                    <p className="text-[12px] text-kite-text-light mt-1">
+                      Business Burden: {formatINR(burden.businessPays)}
+                      {burden.rmasSubsidyPays > 0 ? ` • RMAS Subsidy: ${formatINR(burden.rmasSubsidyPays)}` : ""}
+                    </p>
+                  </div>
                 </div>
-                <div className="pt-4">
+                <div className="text-[13px] md:text-[14px] text-kite-text-light">
+                  Confirm that funds have been successfully transferred to the investor's bank account.
+                </div>
+                <div className="pt-2 flex justify-end gap-3">
                   <button
-                onClick={() => {
-                  handlePay();
-                  setViewMode("list");
-                }}
-                className="bg-green-500 hover:bg-green-600 text-white px-6 py-2 rounded font-medium text-[13px] md:text-[14px]">
-                
-                    Confirm Payment
+                    type="button"
+                    onClick={() => setViewMode("withdraw-calc")}
+                    className="px-5 py-2 border border-kite-border rounded text-[13px] md:text-[14px] text-kite-text"
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePay}
+                    className="bg-[#4CAF50] hover:bg-green-600 text-white px-6 py-2 rounded font-medium text-[13px] md:text-[14px]"
+                  >
+                    Confirm Payment & Generate Slip
                   </button>
                 </div>
               </div>
             </div>
-        }
-        {viewMode === "banking-record" && selectedInvestor &&
+          );
+        })()}
+        {!isInvestor && viewMode === "banking-record" && selectedInvestor &&
         <div className="p-4 md:p-6 w-full bg-white dark:bg-kite-surface border border-kite-border rounded-sm mt-4 md:mt-8 animate-fade-in">
             <div className="flex justify-between items-center mb-4 border-b border-kite-border pb-4">
               <h3 className="text-[14px] md:text-[15px] font-medium text-kite-text uppercase">
@@ -2440,81 +2620,129 @@ export default function Investors() {
           </div>
         }
       </div>
-      {/* --- Profit Slip Modal --- */}{" "}
-      {pdfProfitSlip &&
-      <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 dark:bg-black/70 p-4 print:hidden">
-          {" "}
-          <div className="bg-white dark:bg-kite-surface rounded-sm md:rounded w-full max-w-6xl max-h-[90vh] overflow-y-auto flex flex-col">
-            {" "}
-            <div className="sticky top-0 bg-white dark:bg-kite-surface border-b border-kite-border p-4 flex justify-between items-center z-10">
-              {" "}
-              <h3 className="font-normal text-[11px] md:text-[12px] text-kite-text flex items-center space-x-2">
-                {" "}
-                <CheckCircle className="text-[#4CAF50] dark:text-[#5B9A5D]" />{" "}
-                <span>Withdrawal Successful & Profit Slip Generated</span>{" "}
-              </h3>{" "}
-              <div className="flex items-center space-x-3">
-                {" "}
-                <button className="font-medium">
-                  {" "}
-                  <Download className="w-3 md:w-4 h-3 md:h-4" />{" "}
-                  <span>Download / Print Slip</span>{" "}
-                </button>{" "}
+      {/* --- Profit Slip Modal --- */}
+      {pdfProfitSlip && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 dark:bg-black/70 p-4 print:hidden">
+          <div className="bg-white dark:bg-kite-surface rounded-sm md:rounded w-full max-w-4xl max-h-[90vh] overflow-y-auto flex flex-col">
+            <div className="sticky top-0 bg-white dark:bg-kite-surface border-b border-kite-border p-4 flex justify-between items-center z-10 gap-2">
+              <h3 className="font-medium text-[13px] md:text-[14px] text-kite-text flex items-center space-x-2">
+                <CheckCircle className="w-4 h-4 text-[#4CAF50] dark:text-[#5B9A5D] shrink-0" />
+                <span>Withdrawal Successful & Profit Slip Generated</span>
+              </h3>
+              <div className="flex items-center space-x-2 md:space-x-3">
                 <button
-                onClick={() =>
-                setPdfInvestor(pdfProfitSlip?.investor || selectedInvestor)
-                }
-                className="text-[13px] md:text-[14px] font-medium text-kite-text hover:text-kite-blue">
-                
+                  type="button"
+                  onClick={handlePrintProfitSlip}
+                  className="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-kite-blue text-white rounded text-[12px] md:text-[13px] font-medium hover:bg-blue-600"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download / Print Slip</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPdfInvestor(pdfProfitSlip.investor)}
+                  className="hidden sm:inline-flex text-[12px] md:text-[13px] font-medium text-kite-text hover:text-kite-blue px-2 py-1"
+                >
                   Preview PDF Document
-                </button>{" "}
-                <div className="flex items-center space-x-3">
-                  {" "}
-                  <button className="font-medium">
-                    {" "}
-                    <Download className="w-3 md:w-4 h-3 md:h-4" />{" "}
-                    <span>Download / Print</span>{" "}
-                  </button>{" "}
-                  <button
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPdfProfitSlip(null)}
+                  className="p-1.5 hover:bg-kite-bg rounded-full text-kite-text-light hover:text-kite-text"
+                >
+                  <X className="w-4 h-4 md:w-5 md:h-5" />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 md:p-6">
+              <div
+                id="profit-slip-content"
+                className="bg-white dark:bg-kite-surface border border-kite-border mx-auto max-w-3xl p-4 md:p-8 text-kite-text relative"
+              >
+                <ProfitSlipContent
+                  investment={pdfProfitSlip.investment}
+                  investor={pdfProfitSlip.investor}
+                  business={pdfProfitSlip.business}
+                  isBlueTick={statsMap.get(pdfProfitSlip.business.id)?.isBlueTick}
+                  isPreVerified={statsMap.get(pdfProfitSlip.business.id)?.isPreVerified}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* --- Investor Terms PDF Preview Modal --- */}
+      {pdfInvestor && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 dark:bg-black/70 p-4 print:hidden">
+          <div className="bg-white dark:bg-kite-surface rounded-sm md:rounded w-full max-w-4xl max-h-[90vh] overflow-y-auto flex flex-col">
+            <div className="sticky top-0 bg-white dark:bg-kite-surface border-b border-kite-border p-4 flex justify-between items-center z-10">
+              <h3 className="font-medium text-[13px] md:text-[14px] text-kite-text">
+                Investor Document Preview
+              </h3>
+              <div className="flex items-center space-x-3">
+                <button
+                  type="button"
+                  onClick={handlePrintInvestorPDF}
+                  className="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-kite-blue text-white rounded text-[12px] md:text-[13px] font-medium hover:bg-blue-600"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download / Print</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setPdfInvestor(null)}
-                  className="p-2 hover:bg-kite-bg rounded-full text-gray-600">
-                  
-                    {" "}
-                    <X className="w-4 h-4 md:w-5 md:h-5" />{" "}
-                  </button>{" "}
-                </div>{" "}
-              </div>{" "}
-              {/* Provide a visual boundary for the user before printing */}{" "}
-              <div className="bg-white dark:bg-kite-surface rounded-sm md:rounded w-full max-w-6xl max-h-[90vh] overflow-y-auto">
-                {" "}
-                <div
+                  className="p-1.5 hover:bg-kite-bg rounded-full text-kite-text-light hover:text-kite-text"
+                >
+                  <X className="w-4 h-4 md:w-5 md:h-5" />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 md:p-6">
+              <div
                 id="investor-pdf-content"
-                className="bg-white dark:bg-kite-surface border border-kite-border mx-auto max-w-3xl p-4 md:p-8 aspect-auto text-kite-text">
-                
-                  {" "}
-                  {/* We just show a preview here, the actual printable content is below */}{" "}
-                  <PdfContent investor={pdfInvestor} />{" "}
-                </div>{" "}
-              </div>{" "}
-            </div>{" "}
-          </div>{" "}
+                className="bg-white dark:bg-kite-surface border border-kite-border mx-auto max-w-3xl p-4 md:p-8 aspect-auto text-kite-text"
+              >
+                <PdfContent investor={pdfInvestor} />
+              </div>
+            </div>
+          </div>
         </div>
-      }{" "}
-      {/* --- ACTUAL PRINTABLE CONTENT --- */}{" "}
-      {/* This is completely hidden from the screen, and only formatted nicely for print. */}{" "}
-      {pdfInvestor &&
-      <div className="hidden print:block font-sans text-kite-text p-0 m-0">
-          {" "}
-          <PdfContent investor={pdfInvestor} />{" "}
+      )}
+      {/* --- ACTUAL PRINTABLE CONTENT --- */}
+      {pdfInvestor && (
+        <div className="hidden print:block font-sans text-kite-text p-0 m-0">
+          <PdfContent investor={pdfInvestor} />
         </div>
-      }{" "}
+      )}{" "}
+      {!isBizOwner && (
       <AddInvestmentModal
         isOpen={showAddForm}
         onClose={() => setShowAddForm(false)}
         initialBusinessId={addModalBusinessId}
-        initialInvestorId={addModalInvestorId} />
+        initialInvestorId={addModalInvestorId || (isInvestor ? state.investors[0]?.id || "" : "")} />
+      )}
       
-      {selectedPortfolioInvestment && createPortal(<LivePortfolioDetail selectedInvestment={selectedPortfolioInvestment} onClose={() => setSelectedPortfolioInvestment(null)} />, document.body)}
+      {selectedPortfolioInvestment && createPortal(
+        <LivePortfolioDetail
+          selectedInvestment={selectedPortfolioInvestment}
+          onClose={() => setSelectedPortfolioInvestment(null)}
+          onBuyClick={(isAdmin || isInvestor) ? (investment: any) => {
+            const targetBizId = investment?.businessId || state.businesses[0]?.id || "";
+            if (typeof window !== "undefined" && window.innerWidth < 768) {
+              setSelectedPortfolioInvestment(null);
+              if (targetBizId) {
+                sessionStorage.setItem("mobileAddInvestmentBusinessId", targetBizId);
+              }
+              window.dispatchEvent(new Event("mobileNavigateToInvestments"));
+              return;
+            }
+            setAddModalBusinessId(targetBizId);
+            setAddModalInvestorId(investment?.investorId || selectedInvestor?.id || "");
+            setShowAddForm(true);
+          } : undefined}
+        />,
+        document.body
+      )}
       {selectedPreviewInvestor &&
       <>
         <InvestorPreviewModal
@@ -2791,8 +3019,8 @@ function ProfitSlipContent({
           <p className="text-[13px] md:text-[14px] font-normal mt-2">
             Credited Bank:{" "}
             <span className="font-mono">
-              {investor.bankDetails.bankName} (...
-              {investor.bankDetails.accountNumber.slice(-4)})
+              {investor.bankDetails?.bankName || "Bank"} (...
+              {(investor.bankDetails?.accountNumber || "").slice(-4) || "0000"})
             </span>
           </p>{" "}
         </div>{" "}
@@ -2834,40 +3062,30 @@ function ProfitSlipContent({
         </div>{" "}
       </div>{" "}
       <div className="mt-4 md:mt-4 sm:mt-4 md:mt-8 border border-kite-border rounded-sm overflow-x-auto w-full max-w-full">
-        {" "}
         <table className="w-full text-left text-[11px] md:text-[12px]">
-          {" "}
           <thead className="bg-kite-bg font-normal uppercase text-[11px] md:text-[12px] tracking-wider">
-            {" "}
             <tr>
-              {" "}
               <th className="p-2 sm:p-4 border-b border-kite-border">
                 Description
-              </th>{" "}
+              </th>
               <th className="p-2 sm:p-4 border-b border-kite-border text-right">
                 Amount
-              </th>{" "}
-            </tr>{" "}
-          </thead>{" "}
+              </th>
+            </tr>
+          </thead>
           <tbody className="divide-y divide-kite-border-hard text-[11px] md:text-[12px]">
-            {" "}
             <tr>
-              {" "}
               <td className="p-2 sm:p-4 py-1.5 md:py-2 font-normal">
                 Original Invested Capital
-              </td>{" "}
+              </td>
               <td className="p-2 sm:p-4 py-1.5 md:py-2 text-right font-mono font-normal">
                 {formatINR(investment.amount)}
-              </td>{" "}
-            </tr>{" "}
+              </td>
+            </tr>
             <tr
               className={`border-b border-kite-border ${(payout?.totalCredited || 0) + (payout?.rmasCommission || 0) + (payout?.happyIncomeTax || 0) + (payout?.rmasPrematurePenalty || 0) - investment.amount < 0 ? "bg-kite-red/10" : "bg-kite-green/10"}`}>
-              
-              {" "}
               <td
                 className={`p-2 sm:p-4 py-1.5 md:py-2 font-normal ${(payout?.totalCredited || 0) + (payout?.rmasCommission || 0) + (payout?.happyIncomeTax || 0) + (payout?.rmasPrematurePenalty || 0) - investment.amount < 0 ? "text-[#DF514C] dark:text-[#E25F5B]" : "text-[#4CAF50] dark:text-[#5B9A5D]"}`}>
-                
-                {" "}
                 {(payout?.totalCredited || 0) + (
                 payout?.rmasCommission || 0) + (
                 payout?.happyIncomeTax || 0) + (
@@ -2875,12 +3093,10 @@ function ProfitSlipContent({
                 investment.amount <
                 0 ?
                 "Total Market Loss" :
-                "Total Profit & Interest"}{" "}
-              </td>{" "}
+                "Total Profit & Interest"}
+              </td>
               <td
                 className={`p-2 sm:p-4 py-1.5 md:py-2 text-right font-mono font-normal ${(payout?.totalCredited || 0) + (payout?.rmasCommission || 0) + (payout?.happyIncomeTax || 0) + (payout?.rmasPrematurePenalty || 0) - investment.amount < 0 ? "text-[#DF514C] dark:text-[#E25F5B]" : "text-[#4CAF50] dark:text-[#5B9A5D]"}`}>
-                
-                {" "}
                 {(payout?.totalCredited || 0) + (
                 payout?.rmasCommission || 0) + (
                 payout?.happyIncomeTax || 0) + (
@@ -2897,14 +3113,13 @@ function ProfitSlipContent({
                     payout?.rmasPrematurePenalty || 0) -
                     investment.amount
                   )
-                )}{" "}
-              </td>{" "}
-            </tr>{" "}
+                )}
+              </td>
+            </tr>
             <tr className="bg-kite-bg border-b-2 border-black">
-              {" "}
               <td className="p-2 sm:p-4 py-1.5 md:py-2 text-kite-text font-normal uppercase tracking-wider text-[11px] md:text-[12px]">
                 Gross Payble Amount
-              </td>{" "}
+              </td>
               <td className="p-2 sm:p-4 py-1.5 md:py-2 text-right font-mono text-kite-text font-normal">
                 {formatINR(
                   (payout?.totalCredited || 0) + (
@@ -2912,67 +3127,61 @@ function ProfitSlipContent({
                   payout?.happyIncomeTax || 0) + (
                   payout?.rmasPrematurePenalty || 0)
                 )}
-              </td>{" "}
-            </tr>{" "}
+              </td>
+            </tr>
             {business.authorityType &&
             business.rmasSubsidy &&
             business.rmasSubsidy > 0 ?
             <tr className="bg-kite-blue/10 border-b-2 border-black">
-                {" "}
                 <td className="p-2 sm:p-4 py-1.5 md:py-2 text-blue-900 font-normal text-[11px] md:text-[12px] uppercase tracking-wider italic">
                   Of above Gross, RMAS Fund Contribution ({business.rmasSubsidy}
                   %)
-                </td>{" "}
+                </td>
                 <td className="p-2 sm:p-4 py-1.5 md:py-2 text-right font-mono text-blue-900 font-normal">
                   {formatINR(
                   investment.amount * ((business.rmasSubsidy || 0) / 100)
                 )}
-                </td>{" "}
+                </td>
               </tr> :
-            null}{" "}
+            null}
             {(payout?.rmasPrematurePenalty || 0) > 0 ?
             <tr>
-                {" "}
                 <td className="p-2 sm:p-4 py-1.5 md:py-2 text-[#DF514C] dark:text-[#E25F5B] font-normal">
                   Less: RMAS Premature Penalty
-                </td>{" "}
+                </td>
                 <td className="p-2 sm:p-4 py-1.5 md:py-2 text-right font-mono text-[#DF514C] dark:text-[#E25F5B] font-normal">
                   -{formatINR(payout?.rmasPrematurePenalty || 0)}
-                </td>{" "}
+                </td>
               </tr> :
-            null}{" "}
+            null}
             <tr>
-              {" "}
               <td className="p-2 sm:p-4 py-1.5 md:py-2 text-kite-text font-normal">
                 Less: RMAS Service Commission
-              </td>{" "}
+              </td>
               <td className="p-2 sm:p-4 py-1.5 md:py-2 text-right font-mono font-normal text-kite-text">
                 -{formatINR(payout?.rmasCommission || 0)}
-              </td>{" "}
-            </tr>{" "}
+              </td>
+            </tr>
             <tr className="border-b-[3px] border-black">
-              {" "}
               <td className="p-2 sm:p-4 py-1.5 md:py-2 text-[#DF514C] dark:text-[#E25F5B] font-normal">
                 Less: Happy Muslim Income Tax
-              </td>{" "}
+              </td>
               <td className="p-2 sm:p-4 py-1.5 md:py-2 text-right font-mono text-[#DF514C] dark:text-[#E25F5B] font-normal">
                 -{formatINR(payout?.happyIncomeTax || 0)}
-              </td>{" "}
-            </tr>{" "}
-          </tbody>{" "}
+              </td>
+            </tr>
+          </tbody>
           <tfoot className="bg-black text-white">
-            {" "}
             <tr>
-              {" "}
               <td className="p-1.5 md:p-3 md:p-5 font-normal uppercase tracking-wider text-[11px] md:text-[12px]">
                 Amount Credited to Investor
-              </td>{" "}
+              </td>
               <td className="p-2 sm:p-3 md:p-5 text-right font-mono font-normal text-[11px] md:text-[12px]">
                 {formatINR(payout?.totalCredited || 0)}
-              </td>{" "}
-            </tr>{" "}
-          </tfoot>{" "}
-        </table>{" "}
+              </td>
+            </tr>
+          </tfoot>
+        </table>
       </div>{" "}
       <div className="space-y-2 sm:space-y-4 text-justify text-[11px] md:text-[12px] mt-4 sm:mt-4 sm:mt-4 md:mt-8 pb-2 sm:pb-4">
         {" "}

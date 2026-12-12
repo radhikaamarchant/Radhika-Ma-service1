@@ -22,13 +22,31 @@ export default function AddInvestmentModal({
   onClose,
   initialBusinessId,
   initialInvestorId,
+  desktopOnly = false,
 }: {
   isOpen: boolean;
   onClose: () => void;
   initialBusinessId: string;
   initialInvestorId?: string;
+  desktopOnly?: boolean;
 }) {
-  const { state, dispatch } = useAppContext();
+  const { state, role, dispatch } = useAppContext();
+  const isInvestor = role === "INVESTOR";
+  const ownInvestorId = initialInvestorId || (isInvestor ? state.investors[0]?.id || "" : "");
+  const watchlistPriceMap = useMemo(
+    () => new Map(state.marketWatchlist.map((w) => [w.id, w.displayAmount])),
+    [state.marketWatchlist],
+  );
+  const getBizMarketPrice = useCallback(
+    (biz: any) => {
+      if (!biz) return 0;
+      const wlPrice = watchlistPriceMap.get(biz.id);
+      return wlPrice !== undefined
+        ? wlPrice
+        : getCurrentMarketPrice(biz, state.investments);
+    },
+    [watchlistPriceMap, state.investments],
+  );
   const { marketState } = useMarketSimulation();
   const [isMobile, setIsMobile] = useState(
     typeof window !== "undefined" && window.innerWidth < 768,
@@ -79,14 +97,13 @@ export default function AddInvestmentModal({
       const defaultAmount =
         isTrigger && initialBusiness?.triggerAmount
           ? new Intl.NumberFormat("en-IN").format(
-              getCurrentMarketPrice(initialBusiness, state.investments) *
-                minQty,
+              getBizMarketPrice(initialBusiness) * minQty,
             )
           : "";
 
       setFormData({
         businessId: initialBusinessId,
-        investorIds: initialInvestorId ? [initialInvestorId] : [],
+        investorIds: ownInvestorId ? [ownInvestorId] : [],
         amount: defaultAmount,
         quantity: minQty,
         timePeriodMonths: "12",
@@ -98,7 +115,7 @@ export default function AddInvestmentModal({
       setOrderMode("BUY");
       setIsInvestorMultiSelect(false);
     }
-  }, [isOpen, initialBusinessId, initialInvestorId]);
+  }, [isOpen, initialBusinessId, ownInvestorId]);
 
   const selectedBusiness = state.businesses.find(
     (b) => b.id === formData.businessId,
@@ -146,7 +163,7 @@ export default function AddInvestmentModal({
   };
 
   const getTrueAmount = () => {
-    const rawMarketPrice = selectedBusiness ? getCurrentMarketPrice(selectedBusiness, state.investments) : 0;
+    const rawMarketPrice = selectedBusiness ? getBizMarketPrice(selectedBusiness) : 0;
     const cmp = Math.abs(Number(rawMarketPrice.toFixed(2)));
     const efPrice = priceType === "MARKET" ? cmp : (Math.abs(parseFloat(manualPrice)) || cmp);
     const qty = Number(formData.quantity) || 0;
@@ -207,6 +224,34 @@ export default function AddInvestmentModal({
     const startDate = new Date();
     const endDate = new Date();
     endDate.setMonth(endDate.getMonth() + parseInt(formData.timePeriodMonths));
+
+    if (orderMode === "SELL") {
+      const requestedQty = parseInt(formData.quantity) || 0;
+      const availableSellQty = formData.investorIds.reduce((total, invId) => {
+        const activeInvs = state.investments.filter(
+          (inv: any) => inv.investorId === invId && inv.businessId === selectedBusiness.id && inv.status === "active",
+        );
+        const invQty = activeInvs.reduce(
+          (sum, inv: any) =>
+            sum +
+            (Number(inv.quantity) ||
+              (selectedBusiness.triggerAmount
+                ? Math.floor(inv.amount / selectedBusiness.triggerAmount)
+                : Math.floor(inv.amount / 100)) ||
+              1),
+          0,
+        );
+        return total + invQty;
+      }, 0);
+      if (requestedQty <= 0 || requestedQty > availableSellQty) {
+        alert(
+          availableSellQty > 0
+            ? `Sell quantity cannot exceed available holding (${availableSellQty} Qty).`
+            : "No active holdings available to sell.",
+        );
+        return;
+      }
+    }
 
     setIsBooking(true);
     if (orderMode === "SELL") {
@@ -301,7 +346,7 @@ export default function AddInvestmentModal({
         };
         dispatch({ type: "ADD_INVESTMENT", payload: newInvestment });
       });
-      if (amount >= selectedBusiness.fundingRequired) {
+      if (!isInvestor && selectedBusiness.fundingRequired > 0 && amount >= selectedBusiness.fundingRequired) {
         dispatch({
           type: "UPDATE_BUSINESS_STATUS",
           payload: { id: formData.businessId, status: "funded" },
@@ -323,7 +368,7 @@ export default function AddInvestmentModal({
   };
 
   const rawMarketPrice = selectedBusiness
-    ? getCurrentMarketPrice(selectedBusiness, state.investments)
+    ? getBizMarketPrice(selectedBusiness)
     : 0;
   const currentMarketPrice = Math.abs(Number(rawMarketPrice.toFixed(2)));
 
@@ -439,7 +484,7 @@ export default function AddInvestmentModal({
           animate={isMobile ? { x: 0 } : { opacity: 1, scale: 1 }}
           exit={isMobile ? { x: "100%" } : { opacity: 0, scale: 0.95 }}
           transition={{ type: "tween", duration: 0.15, ease: "easeOut" }}
-          className="hidden md:flex fixed inset-0 z-[200] bg-transparent items-center justify-center p-0 md:p-4 font-sans flex-col "
+          className={`${desktopOnly ? "hidden md:flex" : "flex"} fixed inset-0 z-[200] bg-transparent items-center justify-center p-0 md:p-4 font-sans flex-col `}
         >
           {isMobile ? (
             <motion.div
@@ -465,7 +510,10 @@ export default function AddInvestmentModal({
                     <button
                       onClick={() => {
                         setOrderMode("BUY");
-                        setFormData({ ...formData, investorIds: [] });
+                        setFormData({
+                          ...formData,
+                          investorIds: isInvestor && ownInvestorId ? [ownInvestorId] : [],
+                        });
                       }}
                       className={`px-4 py-1.5 rounded-[4px] text-[14px] font-medium transition-colors ${orderMode === "BUY" ? "bg-[#4184F3] text-white" : "text-gray-500 dark:text-[#8F8F8F] hover:bg-gray-200 dark:md:hover:bg-[#000000]"}`}
                     >
@@ -474,7 +522,10 @@ export default function AddInvestmentModal({
                     <button
                       onClick={() => {
                         setOrderMode("SELL");
-                        setFormData({ ...formData, investorIds: [] });
+                        setFormData({
+                          ...formData,
+                          investorIds: isInvestor && ownInvestorId ? [ownInvestorId] : [],
+                        });
                       }}
                       className={`px-4 py-1.5 rounded-[4px] text-[14px] font-medium transition-colors ${orderMode === "SELL" ? "bg-[#DF514C] dark:bg-[#E25F5B] text-white" : "text-gray-500 dark:text-[#8F8F8F] hover:bg-gray-200 dark:md:hover:bg-[#000000]"}`}
                     >
@@ -482,7 +533,7 @@ export default function AddInvestmentModal({
                     </button>
                   </div>
                 </div>
-                {!isMobile && (
+                {!isMobile && !isInvestor && (
                   <div className="flex items-center gap-4">
                     <span className="text-[12px] text-gray-500 dark:text-[#8F8F8F]">
                       FND:{" "}
@@ -581,10 +632,7 @@ export default function AddInvestmentModal({
                                           ? new Intl.NumberFormat(
                                               "en-IN",
                                             ).format(
-                                              getCurrentMarketPrice(
-                                                b,
-                                                state.investments,
-                                              ),
+                                              getBizMarketPrice(b),
                                             )
                                           : "";
 
@@ -623,14 +671,17 @@ export default function AddInvestmentModal({
                     </label>
                     <div className="relative">
                       <button
+                        type="button"
+                        disabled={isInvestor}
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (isInvestor) return;
                           setDesktopShowInvestorSelect(
                             !desktopShowInvestorSelect,
                           );
                           setDesktopShowBusinessSelect(false);
                         }}
-                        className={`w-full flex items-center justify-between bg-white dark:bg-[#1B1B1B] border rounded-[4px] px-3 py-2 text-[14px] text-gray-900 dark:text-[#E3E3E3] transition-colors ${desktopShowInvestorSelect ? "border-[#4184F3]" : "border-gray-200 dark:border-[#2A2A2A] hover:border-[#4184F3]"}`}
+                        className={`w-full flex items-center justify-between bg-white dark:bg-[#1B1B1B] border rounded-[4px] px-3 py-2 text-[14px] text-gray-900 dark:text-[#E3E3E3] transition-colors ${isInvestor ? "cursor-default opacity-80" : ""} ${desktopShowInvestorSelect ? "border-[#4184F3]" : "border-gray-200 dark:border-[#2A2A2A] hover:border-[#4184F3]"}`}
                       >
                         <span className="truncate">
                           {selectedInvestors.length > 0
@@ -639,12 +690,14 @@ export default function AddInvestmentModal({
                               : `${selectedInvestors.length} Investors Selected`
                             : "Select Investor"}
                         </span>
-                        <ChevronDown
-                          className={`w-4 h-4 text-gray-400 dark:text-[#8F8F8F] shrink-0 ml-2 transition-transform ${desktopShowInvestorSelect ? "rotate-180" : ""}`}
-                        />
+                        {!isInvestor && (
+                          <ChevronDown
+                            className={`w-4 h-4 text-gray-400 dark:text-[#8F8F8F] shrink-0 ml-2 transition-transform ${desktopShowInvestorSelect ? "rotate-180" : ""}`}
+                          />
+                        )}
                       </button>
                       <AnimatePresence>
-                        {desktopShowInvestorSelect && (
+                        {!isInvestor && desktopShowInvestorSelect && (
                           <motion.div
                             initial={{ opacity: 0, y: -5 }}
                             animate={{ opacity: 1, y: 0 }}
@@ -891,10 +944,7 @@ export default function AddInvestmentModal({
                               if (selectedBusiness.triggerAmount) {
                                 calculatedQty = Math.floor(
                                   numericValue /
-                                    getCurrentMarketPrice(
-                                      selectedBusiness,
-                                      state.investments,
-                                    ),
+                                    getBizMarketPrice(selectedBusiness),
                                 );
                               }
                               setFormData({
@@ -911,11 +961,7 @@ export default function AddInvestmentModal({
                                 raw !== ""
                               ) {
                                 calculatedAmount = (
-                                  qty *
-                                  getCurrentMarketPrice(
-                                    selectedBusiness,
-                                    state.investments,
-                                  )
+                                  qty * getBizMarketPrice(selectedBusiness)
                                 ).toLocaleString("en-IN");
                               }
                               setFormData({
@@ -1004,10 +1050,7 @@ export default function AddInvestmentModal({
                           const newAmount =
                             qty *
                             (selectedBusiness.triggerAmount
-                              ? getCurrentMarketPrice(
-                                  selectedBusiness,
-                                  state.investments,
-                                )
+                              ? getBizMarketPrice(selectedBusiness)
                               : 0);
                           setFormData({
                             ...formData,
@@ -1029,10 +1072,7 @@ export default function AddInvestmentModal({
                           const newAmount =
                             qty *
                             (selectedBusiness.triggerAmount
-                              ? getCurrentMarketPrice(
-                                  selectedBusiness,
-                                  state.investments,
-                                )
+                              ? getBizMarketPrice(selectedBusiness)
                               : 0);
                           setFormData({
                             ...formData,
@@ -1070,9 +1110,10 @@ export default function AddInvestmentModal({
                     </label>
                     <input
                       type="number"
+                      disabled={isInvestor || orderMode === "SELL"}
                       value={expectedRoi}
                       onChange={(e) => setExpectedRoi(e.target.value)}
-                      className={`w-full bg-white dark:bg-[#1B1B1B] border border-gray-200 dark:border-[#2A2A2A] rounded-[4px] px-3 py-2 text-[14px] text-gray-900 dark:text-[#E3E3E3] outline-none focus:border-[#4184F3] transition-colors ${orderMode === "SELL" ? "opacity-60 cursor-not-allowed bg-gray-50 dark:bg-transparent" : ""}`}
+                      className={`w-full bg-white dark:bg-[#1B1B1B] border border-gray-200 dark:border-[#2A2A2A] rounded-[4px] px-3 py-2 text-[14px] text-gray-900 dark:text-[#E3E3E3] outline-none focus:border-[#4184F3] transition-colors ${isInvestor || orderMode === "SELL" ? "opacity-60 cursor-not-allowed bg-gray-50 dark:bg-transparent" : ""}`}
                     />
                   </div>
                   <div className="space-y-1.5">
@@ -1092,6 +1133,7 @@ export default function AddInvestmentModal({
                     <input
                       type="number"
                       step="0.1"
+                      disabled={isInvestor || orderMode === "SELL"}
                       value={formData.adminCommissionBusinessPct}
                       onChange={(e) =>
                         setFormData({
@@ -1100,7 +1142,7 @@ export default function AddInvestmentModal({
                         })
                       }
                       
-                      className={`w-full bg-white dark:bg-[#1B1B1B] border border-gray-200 dark:border-[#2A2A2A] rounded-[4px] px-3 py-2 text-[14px] text-gray-900 dark:text-[#E3E3E3] outline-none focus:border-[#4184F3] transition-colors ${orderMode === "SELL" ? "opacity-60 cursor-not-allowed bg-gray-50 dark:bg-transparent" : ""}`}
+                      className={`w-full bg-white dark:bg-[#1B1B1B] border border-gray-200 dark:border-[#2A2A2A] rounded-[4px] px-3 py-2 text-[14px] text-gray-900 dark:text-[#E3E3E3] outline-none focus:border-[#4184F3] transition-colors ${isInvestor || orderMode === "SELL" ? "opacity-60 cursor-not-allowed bg-gray-50 dark:bg-transparent" : ""}`}
                     />
                   </div>
                   <div className="space-y-1.5">
@@ -1120,6 +1162,7 @@ export default function AddInvestmentModal({
                     <input
                       type="number"
                       step="0.1"
+                      disabled={isInvestor || orderMode === "SELL"}
                       value={formData.adminCommissionInvestorPct}
                       onChange={(e) =>
                         setFormData({
@@ -1128,7 +1171,7 @@ export default function AddInvestmentModal({
                         })
                       }
                       
-                      className={`w-full bg-white dark:bg-[#1B1B1B] border border-gray-200 dark:border-[#2A2A2A] rounded-[4px] px-3 py-2 text-[14px] text-gray-900 dark:text-[#E3E3E3] outline-none focus:border-[#4184F3] transition-colors ${orderMode === "SELL" ? "opacity-60 cursor-not-allowed bg-gray-50 dark:bg-transparent" : ""}`}
+                      className={`w-full bg-white dark:bg-[#1B1B1B] border border-gray-200 dark:border-[#2A2A2A] rounded-[4px] px-3 py-2 text-[14px] text-gray-900 dark:text-[#E3E3E3] outline-none focus:border-[#4184F3] transition-colors ${isInvestor || orderMode === "SELL" ? "opacity-60 cursor-not-allowed bg-gray-50 dark:bg-transparent" : ""}`}
                     />
                   </div>
                 </div>
@@ -1147,7 +1190,8 @@ export default function AddInvestmentModal({
                   disabled={
                     isBooking ||
                     !selectedBusiness ||
-                    selectedInvestors.length === 0
+                    selectedInvestors.length === 0 ||
+                    (orderMode === "SELL" && ((parseInt(formData.quantity) || 0) <= 0 || (parseInt(formData.quantity) || 0) > maxSellQty))
                   }
                   className="w-full md:w-auto px-8 py-3 md:py-2 rounded-[4px] text-[15px] md:text-[14px] font-medium text-white bg-[#4184F3] hover:bg-[#3367D6] disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2"
                 >
@@ -1187,25 +1231,29 @@ export default function AddInvestmentModal({
                     <span>
                       BSE {formatINR(currentMarketPrice)}
                     </span>
-                    <span>
-                      FND{" "}
-                      {formatShortINR(selectedBusiness?.fundingRequired || 0)}
-                    </span>
-                    <span>
-                      INC{" "}
-                      {formatShortINR(
-                        state.investments
-                          .filter(
-                            (inv) =>
-                              inv.businessId === selectedBusiness?.id &&
-                              inv.status === "active",
-                          )
-                          .reduce(
-                            (sum, inv) => sum + (Number(inv.amount) || 0),
-                            0,
-                          ),
-                      )}
-                    </span>
+                    {!isInvestor && (
+                      <>
+                        <span>
+                          FND{" "}
+                          {formatShortINR(selectedBusiness?.fundingRequired || 0)}
+                        </span>
+                        <span>
+                          INC{" "}
+                          {formatShortINR(
+                            state.investments
+                              .filter(
+                                (inv) =>
+                                  inv.businessId === selectedBusiness?.id &&
+                                  inv.status === "active",
+                              )
+                              .reduce(
+                                (sum, inv) => sum + (Number(inv.amount) || 0),
+                                0,
+                              ),
+                          )}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -1215,7 +1263,10 @@ export default function AddInvestmentModal({
                     const newMode = orderMode === "BUY" ? "SELL" : "BUY";
   setOrderMode(newMode);
   if (newMode === "SELL") setInputMode("QTY");
-                    setFormData({ ...formData, investorIds: [] });
+                    setFormData({
+                      ...formData,
+                      investorIds: isInvestor && ownInvestorId ? [ownInvestorId] : [],
+                    });
                   }}
                 >
                   <span
@@ -1255,13 +1306,14 @@ export default function AddInvestmentModal({
                           <div
                             onClick={(e) => {
                               e.stopPropagation();
+                              if (isInvestor) return;
                               if (!desktopShowInvestorSelect) {
                                 setDesktopShowInvestorSelect(true);
                               }
                             }}
-                            className={`w-full h-full flex items-center justify-between bg-transparent border rounded-[4px] px-[15px] py-[10px] text-[13px] text-gray-900 dark:text-[#FFFFFF] outline-none transition-colors cursor-text ${desktopShowInvestorSelect ? (orderMode === "BUY" ? "border-[#4184F3]" : "border-[#FF5722]") : "border-gray-200 dark:border-[#2A2A2A] hover:border-gray-400 dark:hover:border-gray-500"}`}
+                            className={`w-full h-full flex items-center justify-between bg-transparent border rounded-[4px] px-[15px] py-[10px] text-[13px] text-gray-900 dark:text-[#FFFFFF] outline-none transition-colors ${isInvestor ? "cursor-default opacity-80" : "cursor-text"} ${desktopShowInvestorSelect ? (orderMode === "BUY" ? "border-[#4184F3]" : "border-[#FF5722]") : "border-gray-200 dark:border-[#2A2A2A] hover:border-gray-400 dark:hover:border-gray-500"}`}
                           >
-                            {desktopShowInvestorSelect ? (
+                            {!isInvestor && desktopShowInvestorSelect ? (
                               <input
                                 type="text"
                                 autoFocus
@@ -1271,7 +1323,7 @@ export default function AddInvestmentModal({
                                 onChange={(e) => setInvestorSearch(e.target.value)}
                               />
                             ) : (
-                              <span className="truncate flex items-center gap-2 cursor-pointer">
+                              <span className="truncate flex items-center gap-2">
                                 {selectedInvestors.length > 0
                                   ? selectedInvestors.length === 1
                                     ? <span className="capitalize">{selectedInvestors[0].name.toLowerCase()}</span>
@@ -1279,21 +1331,23 @@ export default function AddInvestmentModal({
                                   : ""}
                               </span>
                             )}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setDesktopShowInvestorSelect(!desktopShowInvestorSelect);
-                              }}
-                              className="ml-2 outline-none flex items-center justify-center cursor-pointer"
-                            >
-                              <ChevronDown
-                                className={`w-4 h-4 text-gray-400 dark:text-[#8F8F8F] shrink-0 transition-transform ${desktopShowInvestorSelect ? "rotate-180" : ""}`}
-                              />
-                            </button>
+                            {!isInvestor && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDesktopShowInvestorSelect(!desktopShowInvestorSelect);
+                                }}
+                                className="ml-2 outline-none flex items-center justify-center cursor-pointer"
+                              >
+                                <ChevronDown
+                                  className={`w-4 h-4 text-gray-400 dark:text-[#8F8F8F] shrink-0 transition-transform ${desktopShowInvestorSelect ? "rotate-180" : ""}`}
+                                />
+                              </button>
+                            )}
                           </div>
                           <AnimatePresence>
-                            {desktopShowInvestorSelect && (
+                            {!isInvestor && desktopShowInvestorSelect && (
                               <motion.div
                                 initial={{ opacity: 0, y: -5 }}
                                 animate={{ opacity: 1, y: 0 }}
@@ -1634,6 +1688,7 @@ export default function AddInvestmentModal({
                       </label>
                       <input
                         type="number"
+                        disabled={isInvestor}
                         value={expectedRoi}
                         onChange={(e) => setExpectedRoi(e.target.value)}
                         className={`w-full h-full p-[10px_15px] bg-transparent border border-gray-200 dark:border-[#2A2A2A] rounded-[4px] text-[19px] text-gray-900 dark:text-[#FFFFFF] outline-none transition-colors disabled:opacity-50 disabled:bg-gray-50 dark:disabled:bg-[#111111] disabled:text-gray-500 hover:border-gray-400 dark:hover:border-gray-500 ${orderMode === "BUY" ? "focus:border-[#4184F3]" : "focus:border-[#FF5722]"}`}
@@ -1647,6 +1702,7 @@ export default function AddInvestmentModal({
                         <input
                           type="number"
                           step="0.1"
+                          disabled={isInvestor}
                           value={formData.adminCommissionBusinessPct}
                           onChange={(e) =>
                             setFormData({
@@ -1676,6 +1732,7 @@ export default function AddInvestmentModal({
                         <input
                           type="number"
                           step="0.1"
+                          disabled={isInvestor}
                           value={formData.adminCommissionInvestorPct}
                           onChange={(e) =>
                             setFormData({
@@ -1729,7 +1786,8 @@ export default function AddInvestmentModal({
                     disabled={
                       isBooking ||
                       !selectedBusiness ||
-                      selectedInvestors.length === 0
+                      selectedInvestors.length === 0 ||
+                      (orderMode === "SELL" && ((parseInt(formData.quantity) || 0) <= 0 || (parseInt(formData.quantity) || 0) > maxSellQty))
                     }
                     className={`w-[75px] h-[36.8px] p-[10px_20px] rounded-[4px] text-[14px] font-medium text-white transition-colors flex items-center justify-center gap-2 disabled:opacity-50 ${orderMode === "BUY" ? "bg-[#4184F3] dark:bg-[#4987EE] hover:bg-[#3367D6]" : "bg-[#FF5722] dark:bg-[#D4603B] hover:bg-[#E64A19]"}`}
                   >

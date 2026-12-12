@@ -94,7 +94,8 @@ export default function BusinessDetail({
   onBack,
   onDelete,
 }: Props) {
-  const { state, dispatch } = useAppContext();
+  const { state, role, dispatch } = useAppContext();
+  const isBizOwner = role === "BUSINESS_OWNER";
   const { marketState } = useMarketSimulation();
   const marketTrends = marketState.trends;
   const business = state.businesses.find((b) => b.id === businessId);
@@ -227,8 +228,6 @@ export default function BusinessDetail({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  if (!business) return null;
-
   const getTime = (id: string) => parseInt(id.replace(/\D/g, "")) || 0;
   const businessInvestments = useMemo(() => state.investments
     .filter((inv) => inv.businessId === businessId)
@@ -236,6 +235,7 @@ export default function BusinessDetail({
 
   const [investorSearchQuery, setInvestorSearchQuery] = useState("");
   const [investorMode, setInvestorMode] = useState<"holding" | "payout">("holding");
+  const [isSavingCompanyInfo, setIsSavingCompanyInfo] = useState(false);
 
   const filteredBusinessInvestments = useMemo(() => businessInvestments.filter(inv => {
     const investor = state.investors.find(i => i.id === inv.investorId);
@@ -269,13 +269,15 @@ export default function BusinessDetail({
     .filter(i => i.businessId === businessId && i.status === "completed")
     .reduce((sum, i) => sum + (i.amount + (i.amount * (i.interestRate || 0) / 100)), 0);
 
-  const bankTransactions = getUnifiedTransactions(
-    business.ownerName,
-    state.businesses,
-    state.investors,
-    state.investments,
-    state.settings,
-  );
+  const bankTransactions = business
+    ? getUnifiedTransactions(
+        business.ownerName,
+        state.businesses,
+        state.investors,
+        state.investments,
+        state.settings,
+      )
+    : [];
   
   const filteredBankTransactions = useMemo(() => {
     if (!statementSearch) return bankTransactions;
@@ -287,6 +289,8 @@ export default function BusinessDetail({
       (tx.amount.toString().includes(search))
     );
   }, [bankTransactions, statementSearch]);
+
+  if (!business) return null;
   const authoritiesAssistance = bankTransactions
     .filter(tx => tx.category === "sahay")
     .reduce((sum, tx) => sum + tx.amount, 0);
@@ -364,7 +368,6 @@ export default function BusinessDetail({
     setCurrentView("menu");
   };
 
-  const [isSavingCompanyInfo, setIsSavingCompanyInfo] = useState(false);
   const handleSaveCompanyInfo = () => {
     setIsSavingCompanyInfo(true);
     dispatch({
@@ -488,9 +491,11 @@ export default function BusinessDetail({
     <div className="bg-white dark:bg-kite-surface flex flex-col h-full -mx-3 md:mx-0 px-0 md:px-0 md:rounded-lg animate-slide-in-mobile relative font-sans text-kite-text">
       {/* Header */}
       <div className="bg-white dark:bg-kite-surface px-4 py-3 flex items-center border-b border-kite-border-soft">
-        <button onClick={() => currentView === "menu" ? onBack() : currentView === 'trigger-suggestion' || currentView === 'trigger-history' ? setCurrentView('trigger') : setCurrentView("menu")} className="mr-4 text-kite-text flex items-center justify-center">
-          <ArrowLeft className="w-5 h-5" />
-        </button>
+        {!(isBizOwner && currentView === "menu" && state.businesses.length <= 1) && (
+          <button onClick={() => currentView === "menu" ? onBack() : currentView === 'trigger-suggestion' || currentView === 'trigger-history' ? setCurrentView('trigger') : setCurrentView("menu")} className="mr-4 text-kite-text flex items-center justify-center">
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+        )}
         <h1 className="text-[17px] font-medium tracking-wide">
           {currentView === "menu" && "Profile"}
           {currentView === "funds" && "Funds"}
@@ -787,9 +792,9 @@ export default function BusinessDetail({
                ) : "Save info"}
              </button>
            </div>
-           {onDelete && (
+           {onDelete && !isBizOwner && (
              <div className="pt-8 border-t border-kite-border-soft mt-8">
-               <button onClick={onDelete} className="w-full text-center text-[#DF514C] dark:text-[#E25F5B] border border-[#DF514C] dark:border-[#E25F5B] hover:bg-[#DF514C]/$1 dark:hover:bg-[#E25F5B]/$1 rounded py-3 font-normal text-[14px] transition-colors">
+               <button onClick={onDelete} className="w-full text-center text-[#DF514C] dark:text-[#E25F5B] border border-[#DF514C] dark:border-[#E25F5B] hover:bg-[#DF514C]/10 dark:hover:bg-[#E25F5B]/10 rounded py-3 font-normal text-[14px] transition-colors">
                  Delete Business
                </button>
              </div>
@@ -886,7 +891,7 @@ export default function BusinessDetail({
                        newDocs.splice(index, 1);
                        setCompanyInfoData({...companyInfoData, documents: newDocs});
                      }}
-                     className="text-[#DF514C] dark:text-[#E25F5B] hover:bg-[#DF514C]/$1 dark:hover:bg-[#E25F5B]/$1 p-1 rounded transition-colors"
+                     className="text-[#DF514C] dark:text-[#E25F5B] hover:bg-[#DF514C]/10 dark:hover:bg-[#E25F5B]/10 p-1 rounded transition-colors"
                    >
                      <Trash2 className="w-4 h-4" />
                    </button>
@@ -933,7 +938,7 @@ export default function BusinessDetail({
                        newIds.splice(index, 1);
                        setCompanyInfoData({...companyInfoData, governmentRegIdentifies: newIds});
                      }}
-                     className="text-[#DF514C] dark:text-[#E25F5B] hover:bg-[#DF514C]/$1 dark:hover:bg-[#E25F5B]/$1 p-1 rounded transition-colors"
+                     className="text-[#DF514C] dark:text-[#E25F5B] hover:bg-[#DF514C]/10 dark:hover:bg-[#E25F5B]/10 p-1 rounded transition-colors"
                    >
                      <Trash2 className="w-4 h-4" />
                    </button>

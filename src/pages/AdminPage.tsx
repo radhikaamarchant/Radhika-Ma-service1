@@ -12,7 +12,9 @@ import {
   Clock,
   Search,
   Lock,
-  Settings, Percent
+  Settings,
+  Percent,
+  CheckCircle2,
 } from "lucide-react";
 import { useTheme } from "../utils/ThemeContext";
 import { generateAppCode, getAppCodeRemainingSeconds } from "../utils/totp";
@@ -24,6 +26,9 @@ import {
 } from "../utils/bankBalance";
 import { formatINR } from "../utils/mockData";
 import { googleSignIn, auth } from "../utils/firebase";
+import { clearRoleSession, verifySecondaryAccount } from "../utils/authLogin";
+import { hasDualRoleAccess, isAdminUser, normalizeUserRole } from "../utils/roleAccess";
+import { GlobalSettings, View } from "../types";
 
 interface AdminProfile {
   name: string;
@@ -37,11 +42,18 @@ interface AdminProfile {
 
 type AdminView = "menu" | "funds" | "profile" | "bank" | "statement" | "market" | "tax_payer" | "users" | "show_users" | "settings";
 
-export default function AdminPage() {
-  const { state, dispatch } = useAppContext();
+export default function AdminPage({ onNavigate }: { onNavigate?: (view: View) => void } = {}) {
+  const { state, role, dispatch } = useAppContext();
+  const effectiveRole = role || normalizeUserRole(state.currentUser);
   const [showAppCode, setShowAppCode] = useState(false);
   const [appCode, setAppCode] = useState("");
   const [appCodeSeconds, setAppCodeSeconds] = useState(0);
+
+  const [linkIdInput, setLinkIdInput] = useState("");
+  const [linkIfscInput, setLinkIfscInput] = useState("");
+  const [linkLoading, setLinkLoading] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [linkSuccess, setLinkSuccess] = useState<string | null>(null);
 
   useEffect(() => {
     if (showAppCode) {
@@ -67,7 +79,7 @@ export default function AdminPage() {
   });
 
   const [showAddUser, setShowAddUser] = useState(false);
-  const [newUser, setNewUser] = useState({ name: "", email: "", password: "", role: "INVESTOR" });
+  const [newUser, setNewUser] = useState({ name: "", email: "", password: "", role: "ADMIN" });
   const [currentView, setCurrentView] = useState<AdminView>("menu");
   const [userSearchTerm, setUserSearchTerm] = useState("");
   const [statementSearchTerm, setStatementSearchTerm] = useState("");
@@ -129,6 +141,19 @@ export default function AdminPage() {
   });
 
   useEffect(() => {
+    if (state.settings?.inactivityTax) {
+      setTaxPayerConfig({
+        enabled: state.settings.inactivityTax.enabled || false,
+        durationType: state.settings.inactivityTax.durationType || "hours",
+        hourlyAmount: state.settings.inactivityTax.hourlyAmount || 0,
+        hoursThreshold: state.settings.inactivityTax.hoursThreshold || 1,
+        dailyAmount: state.settings.inactivityTax.dailyAmount || 0,
+        daysThreshold: state.settings.inactivityTax.daysThreshold || 1,
+      });
+    }
+  }, [state.settings?.inactivityTax]);
+
+  useEffect(() => {
     if (state.settings?.marketTiming) {
       const updatedDays = daysOfWeek.reduce((acc: any, day: string) => {
           acc[day] = state.settings?.marketTiming?.days?.[day] || { ...defaultDay };
@@ -142,26 +167,33 @@ export default function AdminPage() {
     }
   }, [state.settings?.marketTiming]);
 
+  const baseSettings: GlobalSettings = state.settings || {
+    newBusinessRegistration: { type: "amount", value: 0 },
+    newInvestorRegistration: { type: "amount", value: 0 },
+    investmentCommission: { type: "percentage", value: 0 },
+    profitCommission: { type: "percentage", value: 0 },
+    tax: { type: "percentage", value: 0 },
+  };
+
   const handleSaveTaxPayer = () => {
-    if (state.settings) {
-      const updatedSettings = {
-        ...state.settings,
-        inactivityTax: taxPayerConfig
-      };
-      dispatch({ type: "UPDATE_SETTINGS", payload: updatedSettings });
-      setCurrentView("menu");
-    }
+    const updatedSettings: GlobalSettings = {
+      ...baseSettings,
+      inactivityTax: {
+        ...baseSettings.inactivityTax,
+        ...taxPayerConfig,
+      } as any,
+    };
+    dispatch({ type: "UPDATE_SETTINGS", payload: updatedSettings });
+    setCurrentView("menu");
   };
 
   const handleSaveMarketTiming = () => {
-    if (state.settings) {
-      const updatedSettings = {
-        ...state.settings,
-        marketTiming,
-      };
-      dispatch({ type: "UPDATE_SETTINGS", payload: updatedSettings });
-      setCurrentView("menu");
-    }
+    const updatedSettings: GlobalSettings = {
+      ...baseSettings,
+      marketTiming,
+    };
+    dispatch({ type: "UPDATE_SETTINGS", payload: updatedSettings });
+    setCurrentView("menu");
   };
 
   const [imageSrc, setImageSrc] = useState<string | null>(null);
@@ -215,6 +247,8 @@ export default function AdminPage() {
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
     const generatedId = generateUserId();
+    const selectedRole =
+      newUser.role === "CEO" || newUser.role === "EMPLOYEE" ? newUser.role : "ADMIN";
     try {
       await dispatch({
         type: "ADD_USER",
@@ -224,11 +258,11 @@ export default function AdminPage() {
           name: newUser.name,
           email: newUser.email,
           password: newUser.password,
-          role: newUser.role as any,
+          role: selectedRole as any,
         }
       });
       setShowAddUser(false);
-      setNewUser({ name: "", email: "", password: "", role: "INVESTOR" });
+      setNewUser({ name: "", email: "", password: "", role: "ADMIN" });
     } catch (err) {
       console.error(err);
       alert("Error adding user");
@@ -360,6 +394,270 @@ export default function AdminPage() {
 
   const fees = calculateFees();
 
+  if (effectiveRole && effectiveRole !== "ADMIN") {
+    const accountName = state.currentUser?.name || state.currentUser?.userId || "User";
+    const accountId = state.currentUser?.userId || state.currentUser?.id || "";
+    const roleLabel = effectiveRole === "BUSINESS_OWNER" ? "Business Owner Account" : "Investor Account";
+    const isDualRole = hasDualRoleAccess(state.currentUser);
+    const linkedBizCode =
+      state.currentUser?.linkedBusinessCode || state.currentUser?.linkedBusinessId || "";
+    const linkedInvCode =
+      state.currentUser?.linkedInvestorCode || state.currentUser?.linkedInvestorId || "";
+    const targetLinkRole: "INVESTOR" | "BUSINESS_OWNER" =
+      effectiveRole === "BUSINESS_OWNER" ? "INVESTOR" : "BUSINESS_OWNER";
+
+    const handleLinkSecondary = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!linkIdInput.trim() || !linkIfscInput.trim()) {
+        setLinkError(
+          `Please enter your ${targetLinkRole === "INVESTOR" ? "Investor" : "Business"} ID and Bank IFSC Code`
+        );
+        return;
+      }
+      setLinkLoading(true);
+      setLinkError(null);
+      setLinkSuccess(null);
+      try {
+        const res = await verifySecondaryAccount({
+          targetRole: targetLinkRole,
+          identifier: linkIdInput,
+          ifsc: linkIfscInput,
+        });
+        if (!res.matched) {
+          setLinkError(
+            `Invalid ${targetLinkRole === "INVESTOR" ? "Investor" : "Business"} ID or Bank IFSC Code`
+          );
+          return;
+        }
+        await dispatch({
+          type: "LINK_SECONDARY_ROLE",
+          payload: {
+            targetRole: res.targetRole,
+            linkedId: res.linkedId,
+            linkedIds: res.linkedIds,
+            linkedCode: res.linkedCode,
+            switchImmediately: false,
+          },
+        });
+        setLinkIdInput("");
+        setLinkIfscInput("");
+        setLinkSuccess(
+          `${res.targetRole === "INVESTOR" ? "Investor" : "Business"} account (${res.linkedCode}) linked. You can now switch anytime.`
+        );
+      } catch {
+        setLinkError("Unable to verify account right now. Please try again.");
+      } finally {
+        setLinkLoading(false);
+      }
+    };
+
+    const initials = (() => {
+      const parts = accountName.trim().split(" ");
+      if (parts.length > 1 && parts[1].length > 0) {
+        return (parts[0][0] + parts[1][0]).toUpperCase();
+      }
+      return accountName.substring(0, 2).toUpperCase();
+    })();
+
+    return (
+      <div className="bg-[#F8F9FA] dark:bg-kite-bg dark:md:bg-[#000000] min-h-full flex flex-col font-sans w-full">
+        <div className="w-full flex-1 bg-[#F8F9FA] dark:bg-kite-bg dark:md:bg-[#000000]">
+          <div className="px-5 pt-6 pb-2">
+            <h1 className="text-[26px] md:text-[28px] font-bold text-kite-text mb-6">
+              Account
+            </h1>
+            <p className="text-[15px] md:text-[16px] text-kite-text mb-2 tracking-wide flex items-center gap-1.5">
+              {accountName} <BadgeCheck className="w-[18px] h-[18px] text-kite-blue" />
+            </p>
+          </div>
+
+          <div className="px-5 pb-6">
+            <div className="bg-white dark:bg-kite-surface rounded-md shadow-[0_2px_12px_rgba(0,0,0,0.06)] dark:shadow-none p-5 relative">
+              <div className="flex justify-between items-center">
+                <div>
+                  <h2 className="text-[16px] md:text-[18px] font-bold text-kite-text uppercase tracking-wide">
+                    {accountId}
+                  </h2>
+                  <p className="text-[13px] md:text-[14px] text-kite-text-light mt-0.5 tracking-wide">
+                    {roleLabel}
+                  </p>
+                </div>
+                <div className="w-[68px] h-[68px] rounded-full bg-[#E8F0FE] dark:bg-kite-blue/20 text-kite-blue flex items-center justify-center overflow-hidden shrink-0 ml-4">
+                  {state.currentUser?.photoUrl ? (
+                    <img src={state.currentUser.photoUrl} alt="Profile" className="w-full h-full object-cover" />
+                  ) : (
+                    <span className="text-[24px] font-normal">{initials}</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-kite-surface pt-2 pb-8 min-h-[45vh]">
+            {isDualRole ? (
+              <div className="border-b border-kite-border-soft">
+                <div className="px-5 py-4 flex items-center justify-between">
+                  <div>
+                    <h3 className="text-[14px] md:text-[15px] font-medium text-kite-text">
+                      Switch Workspace
+                    </h3>
+                    <p className="text-[12px] text-kite-text-light mt-0.5">
+                      Handle both Business Owner and Investor accounts in one place
+                    </p>
+                  </div>
+                </div>
+                <div className="px-5 pb-4 grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (effectiveRole !== "BUSINESS_OWNER") {
+                        dispatch({ type: "SWITCH_ROLE_MODE", payload: "BUSINESS_OWNER" });
+                      }
+                      if (onNavigate) onNavigate("businesses");
+                    }}
+                    className={`p-3 rounded-sm border text-left transition-all ${
+                      effectiveRole === "BUSINESS_OWNER"
+                        ? "border-kite-blue bg-kite-blue/10 text-kite-blue"
+                        : "border-kite-border hover:border-kite-blue/60 text-kite-text"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[13px] font-semibold flex items-center gap-1.5">
+                        <Building2 className="w-4 h-4" /> Business Owner
+                      </span>
+                      {effectiveRole === "BUSINESS_OWNER" && (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      )}
+                    </div>
+                    <p className="text-[11px] font-mono opacity-80 mt-1 truncate">
+                      ID: {linkedBizCode}
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (effectiveRole !== "INVESTOR") {
+                        dispatch({ type: "SWITCH_ROLE_MODE", payload: "INVESTOR" });
+                      }
+                      if (onNavigate) onNavigate("investors");
+                    }}
+                    className={`p-3 rounded-sm border text-left transition-all ${
+                      effectiveRole === "INVESTOR"
+                        ? "border-kite-blue bg-kite-blue/10 text-kite-blue"
+                        : "border-kite-border hover:border-kite-blue/60 text-kite-text"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[13px] font-semibold flex items-center gap-1.5">
+                        <Users className="w-4 h-4" /> Investor
+                      </span>
+                      {effectiveRole === "INVESTOR" && (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      )}
+                    </div>
+                    <p className="text-[11px] font-mono opacity-80 mt-1 truncate">
+                      ID: {linkedInvCode}
+                    </p>
+                  </button>
+                </div>
+                {linkSuccess && (
+                  <p className="px-5 pb-3 text-[12px] text-[#4CAF50] font-medium">
+                    {linkSuccess}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="border-b border-kite-border-soft">
+                <div className="px-5 pt-4 pb-2">
+                  <h3 className="text-[14px] md:text-[15px] font-medium text-kite-text">
+                    {effectiveRole === "BUSINESS_OWNER"
+                      ? "Handle Personal Investor Account"
+                      : "Handle Business Owner Account"}
+                  </h3>
+                  <p className="text-[12px] text-kite-text-light mt-0.5">
+                    {effectiveRole === "BUSINESS_OWNER"
+                      ? "Link your Investor ID & Bank IFSC to manage both Business & Investor from one login."
+                      : "Link your Business ID & Bank IFSC to manage both Investor & Business from one login."}
+                  </p>
+                </div>
+                <form onSubmit={handleLinkSecondary} className="px-5 pb-5 pt-2 space-y-3 max-w-md">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      value={linkIdInput}
+                      onChange={(e) => {
+                        setLinkIdInput(e.target.value);
+                        if (linkError) setLinkError(null);
+                      }}
+                      placeholder={
+                        effectiveRole === "BUSINESS_OWNER"
+                          ? "Investor ID (e.g. 949207)"
+                          : "Business ID"
+                      }
+                      className="w-full px-3 py-2 text-[13px] rounded-sm border border-kite-border bg-white dark:bg-kite-bg text-kite-text focus:outline-none focus:border-kite-blue"
+                    />
+                    <input
+                      type="text"
+                      value={linkIfscInput}
+                      onChange={(e) => {
+                        setLinkIfscInput(e.target.value.toUpperCase());
+                        if (linkError) setLinkError(null);
+                      }}
+                      placeholder="Bank IFSC Code"
+                      className="w-full px-3 py-2 text-[13px] rounded-sm border border-kite-border bg-white dark:bg-kite-bg text-kite-text uppercase focus:outline-none focus:border-kite-blue"
+                    />
+                  </div>
+                  {linkError && (
+                    <p className="text-[12px] text-[#DF514C] dark:text-[#E25F5B] font-medium">
+                      {linkError}
+                    </p>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={linkLoading}
+                    className="px-4 py-2 text-[13px] font-medium rounded-sm bg-kite-blue text-white hover:opacity-95 disabled:opacity-60 transition-opacity"
+                  >
+                    {linkLoading
+                      ? "Verifying..."
+                      : effectiveRole === "BUSINESS_OWNER"
+                      ? "Link Investor Account"
+                      : "Link Business Account"}
+                  </button>
+                </form>
+              </div>
+            )}
+
+            <div className="px-5 py-4 border-b border-kite-border-soft">
+              <h3 className="text-[14px] md:text-[15px] font-medium text-kite-text">Session</h3>
+            </div>
+            <div className="flex flex-col">
+              <div className="flex items-center justify-between px-5 py-4 border-b border-kite-border-soft">
+                <span className="text-[15px] md:text-[16px] font-normal text-kite-text">ID Number</span>
+                <span className="text-[14px] font-mono text-kite-text-light">{accountId}</span>
+              </div>
+              <div className="flex items-center justify-between px-5 py-4 border-b border-kite-border-soft">
+                <span className="text-[15px] md:text-[16px] font-normal text-kite-text">Access Role</span>
+                <span className="text-[14px] text-kite-text-light">
+                  {effectiveRole === "BUSINESS_OWNER" ? "Business Owner" : "Investor"}
+                </span>
+              </div>
+              <button
+                onClick={() => {
+                  clearRoleSession();
+                  dispatch({ type: "SET_CURRENT_USER", payload: null });
+                }}
+                className="flex items-center justify-between px-5 py-4 border-b border-kite-border-soft hover:bg-red-50 dark:hover:bg-red-900/10 transition-colors group w-full text-left"
+              >
+                <span className="text-[15px] md:text-[16px] font-normal text-[#DF514C] dark:text-[#E25F5B]">Log out</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="bg-[#F8F9FA] dark:bg-kite-bg dark:md:bg-[#000000] min-h-full flex flex-col font-sans w-full">
       <div className="w-full flex-1 bg-[#F8F9FA] dark:bg-kite-bg dark:md:bg-[#000000] pb-0 md:pb-0">
@@ -485,7 +783,7 @@ export default function AdminPage() {
                     <span className="text-[15px] md:text-[16px] font-normal text-kite-text">Show User Details</span>
                     <Users className="w-4 h-4 text-kite-text-light mr-1" />
                  </button>
-                 {state.currentUser?.role === "CEO" && (
+                 {isAdminUser(state.currentUser) && (
                  <button onClick={() => setCurrentView("users")} className="flex items-center justify-between px-5 py-4 border-b border-kite-border-soft hover:bg-gray-50 dark:md:hover:bg-[#000000] transition-colors group w-full text-left">
                     <span className="text-[15px] md:text-[16px] font-normal text-kite-text">Users</span>
                     <Users className="w-4 h-4 text-kite-text-light mr-1" />
@@ -504,7 +802,7 @@ export default function AdminPage() {
                     <Percent className="w-4 h-4 text-kite-text-light mr-1" />
                  </button>
 
-                 <button onClick={() => { localStorage.removeItem("loggedInUserId"); dispatch({ type: "SET_CURRENT_USER", payload: null }); }} className="flex items-center justify-between px-5 py-4 border-b border-kite-border-soft hover:bg-red-50 dark:hover:bg-red-900/10 transition-colors group w-full text-left">
+                 <button onClick={() => { clearRoleSession(); dispatch({ type: "SET_CURRENT_USER", payload: null }); }} className="flex items-center justify-between px-5 py-4 border-b border-kite-border-soft hover:bg-red-50 dark:hover:bg-red-900/10 transition-colors group w-full text-left">
                     <span className="text-[15px] md:text-[16px] font-normal text-[#DF514C] dark:text-[#E25F5B]">Log out</span>
                  </button>
 
@@ -696,10 +994,9 @@ export default function AdminPage() {
                       <label className="block text-[12px] text-kite-text-light mb-1 uppercase tracking-wider">Role</label>
                       <select className="w-full border border-kite-border-soft rounded px-3 py-2 text-[14px] bg-transparent text-kite-text focus:border-kite-blue outline-none"
                         value={newUser.role} onChange={(e) => setNewUser({...newUser, role: e.target.value})}>
-                        <option value="INVESTOR">Investor</option>
-                        <option value="BUSINESS_OWNER">Business Owner</option>
-                        <option value="EMPLOYEE">Employee</option>
+                        <option value="ADMIN">Admin</option>
                         <option value="CEO">Admin (CEO)</option>
+                        <option value="EMPLOYEE">Employee</option>
                       </select>
                     </div>
                     <div className="pt-4 flex justify-end gap-3">
@@ -811,9 +1108,9 @@ export default function AdminPage() {
                 </thead>
                 <tbody className="divide-y divide-kite-border-soft">
                   {state.users
-                    .filter(u => u.role === "INVESTOR" && (
-                      u.name.toLowerCase().includes(userSearchTerm.toLowerCase()) ||
-                      u.userId.toLowerCase().includes(userSearchTerm.toLowerCase()) ||
+                    .filter(u => u.id !== "admin" && !u.id.startsWith("biz_") && !u.id.startsWith("inv_") && (
+                      (u.name || "").toLowerCase().includes(userSearchTerm.toLowerCase()) ||
+                      (u.userId || "").toLowerCase().includes(userSearchTerm.toLowerCase()) ||
                       (u.email || "").toLowerCase().includes(userSearchTerm.toLowerCase())
                     ))
                     .map((u, i) => (
@@ -826,7 +1123,7 @@ export default function AdminPage() {
                     ))}
                 </tbody>
               </table>
-              {state.users.filter(u => u.role === "INVESTOR").length === 0 && (
+              {state.users.filter(u => u.id !== "admin" && !u.id.startsWith("biz_") && !u.id.startsWith("inv_")).length === 0 && (
                 <div className="text-center py-10 text-kite-text-light text-[14px]">No users signed up yet.</div>
               )}
             </div>
@@ -1077,14 +1374,14 @@ export default function AdminPage() {
                     <span className="text-[15px] font-normal text-kite-text">Default</span>
                     {theme === "light" && <BadgeCheck className="w-4 h-4 text-kite-blue" />}
                  </button>
-                 <button onClick={() => setTheme("dark")} className="flex items-center justify-between px-5 py-4 border-b border-kite-border-soft active:bg-gray-50 dark:active:bg-[#000000] w-full text-left">
-                    <span className="text-[15px] font-normal text-kite-text">Dark</span>
-                    {theme === "dark" && <BadgeCheck className="w-4 h-4 text-kite-blue" />}
-                 </button>
-               </div>
-            </div>
-          </div>
-        )}
+                  <button onClick={() => setTheme("dark")} className="flex items-center justify-between px-5 py-4 border-b border-kite-border-soft active:bg-gray-50 dark:active:bg-[#000000] w-full text-left">
+                     <span className="text-[15px] font-normal text-kite-text">Dark</span>
+                     {theme === "dark" && <BadgeCheck className="w-4 h-4 text-kite-blue" />}
+                  </button>
+                </div>
+             </div>
+           </div>
+         )}
 
       </div>
 

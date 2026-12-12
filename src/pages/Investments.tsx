@@ -48,7 +48,17 @@ export function formatCompactINR(number: number): string {
 
 export default function Investments() {
 
-  const { state, dispatch } = useAppContext();
+  const { state, role, dispatch } = useAppContext();
+  const isInvestor = role === "INVESTOR";
+  const watchlistPriceMap = useMemo(
+    () => new Map(state.marketWatchlist.map((w) => [w.id, w.displayAmount])),
+    [state.marketWatchlist]
+  );
+  const getBizMarketPrice = (b: Business | undefined) => {
+    if (!b) return 0;
+    const wlPrice = watchlistPriceMap.get(b.id);
+    return wlPrice !== undefined ? wlPrice : getCurrentMarketPrice(b, state.investments);
+  };
 
   useEffect(() => {
     const checkPending = () => {
@@ -59,10 +69,16 @@ export default function Investments() {
         const b = state.businesses.find((biz) => biz.id === pendingId);
         const isTrigger = b?.investmentType === 'trigger';
         const amount = isTrigger && b?.triggerAmount ?
-        new Intl.NumberFormat("en-IN").format(getCurrentMarketPrice(b, state.investments)) :
+        new Intl.NumberFormat("en-IN").format(getBizMarketPrice(b)) :
         b?.fundingRequired ? b.fundingRequired.toLocaleString("en-IN") : "";
 
-        setFormData((prev: any) => ({ ...prev, businessId: pendingId, amount }));
+        setFormData((prev: any) => ({
+          ...prev,
+          businessId: pendingId,
+          investorId: role === "INVESTOR" ? (state.investors[0]?.id || prev.investorId || "") : prev.investorId,
+          amount,
+        }));
+        setOrderMode("BUY");
         setShowAddForm(true);
         setIsFromAnalysis(true);
         setShowInvestorSelect(false); // Make sure it's false to show the new investment form directly
@@ -77,7 +93,7 @@ export default function Investments() {
 
     window.addEventListener("mobileNavigateToInvestments", checkPending);
     return () => window.removeEventListener("mobileNavigateToInvestments", checkPending);
-  }, []);
+  }, [role, state.businesses, state.investors, watchlistPriceMap]);
 
   const { marketState } = useMarketSimulation();
   const blueTickBusinessIds = useMemo(() => getBlueTickBusinessIds(
@@ -229,6 +245,11 @@ export default function Investments() {
     adminCommissionInvestorPct: "2",
     adminCommissionBusinessPct: "2"
   }));
+  useEffect(() => {
+    if (isInvestor && state.investors[0]?.id && !formData.investorId) {
+      setFormData((prev) => ({ ...prev, investorId: state.investors[0].id }));
+    }
+  }, [isInvestor, state.investors, formData.investorId]);
   const selectedBusiness = state.businesses.find(
     (b) => b.id === formData.businessId
   );
@@ -326,7 +347,7 @@ export default function Investments() {
     };
     setIsBooking(true);
     dispatch({ type: "ADD_INVESTMENT", payload: newInvestment });
-    if (amount >= selectedBusiness.fundingRequired) {
+    if (!isInvestor && selectedBusiness.fundingRequired > 0 && amount >= selectedBusiness.fundingRequired) {
       dispatch({
         type: "UPDATE_BUSINESS_STATUS",
         payload: { id: formData.businessId, status: "funded" }
@@ -348,7 +369,7 @@ export default function Investments() {
       setSuccessData(null);
       setFormData({
         businessId: "",
-        investorId: "",
+        investorId: isInvestor ? (state.investors[0]?.id || "") : "",
         amount: "",
         quantity: 1,
         timePeriodMonths: "12",
@@ -423,7 +444,7 @@ export default function Investments() {
   filter((inv) => {
     const { business, investor } = inv;
     const match = deferredSearchTerm.toLowerCase();
-    const searchMatch = (business?.shortName ? business.shortName.toLowerCase().includes(match) : business?.name.toLowerCase().includes(match)) || investor?.name.toLowerCase().includes(match);
+    const searchMatch = !match || (business?.shortName ? business.shortName.toLowerCase().includes(match) : business?.name?.toLowerCase().includes(match)) || investor?.name?.toLowerCase().includes(match);
     const tabMatch =
     activeTab === "holding" ?
     inv.status === "active" :
@@ -718,9 +739,18 @@ export default function Investments() {
           <button
             onClick={() => {
               if (!showAddForm) {
-                setFormData({ businessId: "", investorId: "", amount: "", timePeriodMonths: "12", adminCommissionInvestorPct: "2", adminCommissionBusinessPct: "2" });
+                setFormData({
+                  businessId: "",
+                  investorId: isInvestor ? (state.investors[0]?.id || "") : "",
+                  amount: "",
+                  quantity: 1,
+                  timePeriodMonths: "12",
+                  adminCommissionInvestorPct: "2",
+                  adminCommissionBusinessPct: "2"
+                });
                 setAddModalBusinessId("");
-                setAddModalInvestorId("");
+                setAddModalInvestorId(isInvestor ? (state.investors[0]?.id || "") : "");
+                setOrderMode("BUY");
                 setIsFromAnalysis(false);
               }
               setShowAddForm(!showAddForm);
@@ -772,8 +802,23 @@ export default function Investments() {
             }
         </div>
 
-        {/* Desktop Search */}
-        <div className="hidden md:flex items-center w-full max-w-[250px] bg-white dark:bg-[#000000] border border-gray-200 dark:border-[#2A2A2A] rounded h-[36px] overflow-hidden focus-within:border-kite-blue transition-colors relative ml-auto">
+        {/* Desktop Action + Search */}
+        <div className="hidden md:flex items-center gap-3 ml-auto">
+          {(isInvestor || role === "ADMIN" || !role) && (
+            <button
+              type="button"
+              onClick={() => {
+                setAddModalBusinessId(state.businesses[0]?.id || "");
+                setAddModalInvestorId(isInvestor ? (state.investors[0]?.id || "") : "");
+                setShowAddForm(true);
+              }}
+              className="flex items-center space-x-1.5 px-3.5 py-1.5 bg-kite-blue hover:bg-blue-600 text-white rounded font-medium text-[13px] transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{isInvestor ? "Buy / Sell" : "New Investment"}</span>
+            </button>
+          )}
+          <div className="flex items-center w-[250px] bg-white dark:bg-[#000000] border border-gray-200 dark:border-[#2A2A2A] rounded h-[36px] overflow-hidden focus-within:border-kite-blue transition-colors relative">
             <div className="pl-3 pr-2 flex items-center justify-center absolute left-0 text-gray-400 dark:text-[#A3ACB8]">
                 <Search className="w-[16px] h-[16px]" />
             </div>
@@ -792,6 +837,7 @@ export default function Investments() {
                   <X className="w-4 h-4" />
                 </button>
             }
+          </div>
         </div>{""}
       </div>{""}
       
@@ -838,10 +884,14 @@ export default function Investments() {
                   <div className="flex items-center px-4 py-1.5 bg-white dark:bg-[#000000] overflow-x-auto hide-scrollbar">
                     <div className="flex items-center space-x-5 text-[13px] whitespace-nowrap">
                       {selectedBusiness.investmentType === 'trigger' && selectedBusiness.triggerAmount &&
-                  <span className="text-gray-500 dark:text-[#A3ACB8] font-normal">LTP <span className="font-light text-[#444444] dark:text-[#F1F5F9] ml-1">₹{getCurrentMarketPrice(selectedBusiness, state.investments).toFixed(2)}</span></span>
+                  <span className="text-gray-500 dark:text-[#A3ACB8] font-normal">LTP <span className="font-light text-[#444444] dark:text-[#F1F5F9] ml-1">₹{getBizMarketPrice(selectedBusiness).toFixed(2)}</span></span>
                   }
-                      <span className="text-gray-500 dark:text-[#A3ACB8] font-normal">FND <span className="font-light text-[#444444] dark:text-[#F1F5F9] ml-1">{formatCompactINR(selectedBusiness.fundingRequired || 0)}</span></span>
-                      <span className="text-gray-500 dark:text-[#A3ACB8] font-normal">INC <span className="font-light text-[#444444] dark:text-[#F1F5F9] ml-1">{formatCompactINR(state.investments.filter((inv: any) => inv.businessId === selectedBusiness.id).reduce((sum, inv) => sum + (Number(inv.amount) || 0), 0))}</span></span>
+                      {!isInvestor && (
+                        <>
+                          <span className="text-gray-500 dark:text-[#A3ACB8] font-normal">FND <span className="font-light text-[#444444] dark:text-[#F1F5F9] ml-1">{formatCompactINR(selectedBusiness.fundingRequired || 0)}</span></span>
+                          <span className="text-gray-500 dark:text-[#A3ACB8] font-normal">INC <span className="font-light text-[#444444] dark:text-[#F1F5F9] ml-1">{formatCompactINR(state.investments.filter((inv: any) => inv.businessId === selectedBusiness.id).reduce((sum, inv) => sum + (Number(inv.amount) || 0), 0))}</span></span>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -866,16 +916,23 @@ export default function Investments() {
                 }
                      {/* Investor Select Trigger & Expansion */}
                      <div className="w-full border-b border-gray-200 dark:border-[#44546A] relative z-20">
-                        <div className="p-4 cursor-pointer" onClick={() => setShowInvestorSelect(!showInvestorSelect)}>
+                        <div
+                          className={`p-4 ${isInvestor ? "cursor-default" : "cursor-pointer"}`}
+                          onClick={() => {
+                            if (!isInvestor) setShowInvestorSelect(!showInvestorSelect);
+                          }}
+                        >
                           <p className="text-[11px] text-[#7A7A7A] dark:text-[#A3ACB8] font-normal mb-1 uppercase tracking-wider">Investor</p>
                           <div className="flex justify-between items-center">
                             <p className="text-[15px] font-normal text-[#444444] dark:text-[#F1F5F9] truncate pr-2">
                               {selectedInvestor ? selectedInvestor.name.toUpperCase() : "Select Investor"}
                             </p>
-                            <ChevronDown className={`w-4 h-4 text-[#4184F3] transition-transform ${showInvestorSelect ? 'rotate-180' : ''}`} />
+                            {!isInvestor && (
+                              <ChevronDown className={`w-4 h-4 text-[#4184F3] transition-transform ${showInvestorSelect ? 'rotate-180' : ''}`} />
+                            )}
                           </div>
                         </div>
-                        {showInvestorSelect &&
+                        {!isInvestor && showInvestorSelect &&
                   <div
                     className="w-full overflow-hidden bg-[#F3F4F6] dark:bg-[#000000] border-b border-gray-200 dark:border-[#44546A] origin-top"
                     style={{ animation: '0.1s ease-out forwards slideDown' }}>
@@ -966,7 +1023,7 @@ export default function Investments() {
                             const formatted = raw ? numericValue.toLocaleString("en-IN") : "";
                             let calculatedQty = formData.quantity;
                             if (selectedBusiness.triggerAmount) {
-                              calculatedQty = Math.floor(numericValue / getCurrentMarketPrice(selectedBusiness, state.investments));
+                              calculatedQty = Math.floor(numericValue / getBizMarketPrice(selectedBusiness));
                             }
                             setFormData({ ...formData, amount: formatted, quantity: calculatedQty || 0 });
                           } else {
@@ -974,7 +1031,7 @@ export default function Investments() {
                             if (raw === "") qty = "";
                             let calculatedAmount = formData.amount;
                             if (selectedBusiness.triggerAmount && raw !== "") {
-                              calculatedAmount = (Number(qty) * getCurrentMarketPrice(selectedBusiness, state.investments)).toLocaleString("en-IN");
+                              calculatedAmount = (Number(qty) * getBizMarketPrice(selectedBusiness)).toLocaleString("en-IN");
                             }
                             setFormData({ ...formData, quantity: qty, amount: raw === "" ? "" : calculatedAmount });
                           }
@@ -1059,7 +1116,7 @@ export default function Investments() {
                           if (qty > maxQty) qty = maxQty;
                         }
 
-                        const newAmount = qty * (selectedBusiness.triggerAmount ? getCurrentMarketPrice(selectedBusiness, state.investments) : 0);
+                        const newAmount = qty * (selectedBusiness.triggerAmount ? getBizMarketPrice(selectedBusiness) : 0);
                         setFormData({ ...formData, quantity: qty, amount: new Intl.NumberFormat('en-IN').format(newAmount) });
                       }}
                       onBlur={() => {
@@ -1069,7 +1126,7 @@ export default function Investments() {
                         if (isNaN(qty) || qty < minQty) qty = minQty;
                         if (qty > maxQty) qty = maxQty;
 
-                        const newAmount = qty * (selectedBusiness.triggerAmount ? getCurrentMarketPrice(selectedBusiness, state.investments) : 0);
+                        const newAmount = qty * (selectedBusiness.triggerAmount ? getBizMarketPrice(selectedBusiness) : 0);
                         setFormData({ ...formData, quantity: qty, amount: new Intl.NumberFormat('en-IN').format(newAmount) });
                       }} />
                     
@@ -1107,7 +1164,8 @@ export default function Investments() {
                               <p className="text-[13px] text-gray-700 dark:text-[#C4C4C4] font-medium">Expected ROI (%)</p>
                               <input
                         type="number"
-                        className="w-16 bg-transparent px-0 py-1 text-right text-[15px] font-medium text-[#4184F3] outline-none border-b border-gray-200 dark:border-[#44546A] focus:border-[#4184F3]"
+                        disabled={isInvestor}
+                        className="w-16 bg-transparent px-0 py-1 text-right text-[15px] font-medium text-[#4184F3] outline-none border-b border-gray-200 dark:border-[#44546A] focus:border-[#4184F3] disabled:opacity-60"
                         placeholder="10.5"
                         value={expectedRoi}
                         onChange={(e) => setExpectedRoi(e.target.value)} />
@@ -1127,7 +1185,8 @@ export default function Investments() {
                                <p className="text-[13px] text-gray-700 dark:text-[#C4C4C4] font-medium">Investor Brokerage (%)</p>
                                <input
                         type="number"
-                        className="w-16 bg-transparent px-0 py-1 text-right text-[15px] font-medium text-[#4184F3] outline-none border-b border-gray-200 dark:border-[#44546A] focus:border-[#4184F3]"
+                        disabled={isInvestor}
+                        className="w-16 bg-transparent px-0 py-1 text-right text-[15px] font-medium text-[#4184F3] outline-none border-b border-gray-200 dark:border-[#44546A] focus:border-[#4184F3] disabled:opacity-60"
                         placeholder="2"
                         value={formData.adminCommissionInvestorPct}
                         onChange={(e) => setFormData({ ...formData, adminCommissionInvestorPct: e.target.value })} />
@@ -1137,7 +1196,8 @@ export default function Investments() {
                                <p className="text-[13px] text-gray-700 dark:text-[#C4C4C4] font-medium">Business Brokerage (%)</p>
                                <input
                         type="number"
-                        className="w-16 bg-transparent px-0 py-1 text-right text-[15px] font-medium text-[#4184F3] outline-none border-b border-gray-200 dark:border-[#44546A] focus:border-[#4184F3]"
+                        disabled={isInvestor}
+                        className="w-16 bg-transparent px-0 py-1 text-right text-[15px] font-medium text-[#4184F3] outline-none border-b border-gray-200 dark:border-[#44546A] focus:border-[#4184F3] disabled:opacity-60"
                         placeholder="2"
                         value={formData.adminCommissionBusinessPct}
                         onChange={(e) => setFormData({ ...formData, adminCommissionBusinessPct: e.target.value })} />
@@ -1171,7 +1231,8 @@ export default function Investments() {
                         </div>
                          <input
                     type="number"
-                    className="w-20 bg-transparent px-2 py-1.5 text-right text-[15px] font-medium text-[#4184F3] outline-none"
+                    disabled={isInvestor}
+                    className="w-20 bg-transparent px-2 py-1.5 text-right text-[15px] font-medium text-[#4184F3] outline-none disabled:opacity-60"
                     placeholder="10.5"
                     value={expectedRoi}
                     onChange={(e) => setExpectedRoi(e.target.value)} />
@@ -1182,7 +1243,8 @@ export default function Investments() {
                          <p className="text-[14px] text-gray-900 dark:text-[#F1F5F9] font-medium">Investor Brokerage (%)</p>
                          <input
                     type="number"
-                    className="w-20 bg-transparent px-2 py-1.5 text-right text-[15px] font-medium text-[#4184F3] outline-none"
+                    disabled={isInvestor}
+                    className="w-20 bg-transparent px-2 py-1.5 text-right text-[15px] font-medium text-[#4184F3] outline-none disabled:opacity-60"
                     placeholder="2"
                     value={formData.adminCommissionInvestorPct}
                     onChange={(e) => setFormData({ ...formData, adminCommissionInvestorPct: e.target.value })} />
@@ -1193,7 +1255,8 @@ export default function Investments() {
                          <p className="text-[14px] text-gray-900 dark:text-[#F1F5F9] font-medium">Business Brokerage (%)</p>
                          <input
                     type="number"
-                    className="w-20 bg-transparent px-2 py-1.5 text-right text-[15px] font-medium text-[#4184F3] outline-none"
+                    disabled={isInvestor}
+                    className="w-20 bg-transparent px-2 py-1.5 text-right text-[15px] font-medium text-[#4184F3] outline-none disabled:opacity-60"
                     placeholder="2"
                     value={formData.adminCommissionBusinessPct}
                     onChange={(e) => setFormData({ ...formData, adminCommissionBusinessPct: e.target.value })} />
@@ -1312,7 +1375,7 @@ export default function Investments() {
                       const isTrigger = b.investmentType === 'trigger';
                       const minQty = b.triggerMinQuantity || 1;
                       const amount = isTrigger && b.triggerAmount ?
-                      new Intl.NumberFormat("en-IN").format(getCurrentMarketPrice(b, state.investments) * minQty) :
+                      new Intl.NumberFormat("en-IN").format(getBizMarketPrice(b) * minQty) :
                       b.fundingRequired ? b.fundingRequired.toLocaleString("en-IN") : "";
                       setFormData({ ...formData, businessId: b.id, amount: amount, quantity: minQty });
                       setShowBusinessSelect(false);
@@ -1335,6 +1398,7 @@ export default function Investments() {
         }
         <AddInvestmentModal
           isOpen={showAddForm}
+          desktopOnly={true}
           onClose={() => {
             setShowAddForm(false);
             setIsFromAnalysis(false);
@@ -1342,7 +1406,7 @@ export default function Investments() {
             setAddModalInvestorId("");
           }}
           initialBusinessId={addModalBusinessId}
-          initialInvestorId={addModalInvestorId} />
+          initialInvestorId={addModalInvestorId || (isInvestor ? state.investors[0]?.id || "" : "")} />
         
       </AnimatePresence>
       <div
@@ -1992,7 +2056,8 @@ export default function Investments() {
                               </label>{""}
                               <input
                             type="number"
-                            className="w-full border-b border-kite-blue/30 py-1.5 text-[13px] md:text-[14px] outline-none font-medium bg-transparent focus:border-kite-blue"
+                            disabled={isInvestor}
+                            className="w-full border-b border-kite-blue/30 py-1.5 text-[13px] md:text-[14px] outline-none font-medium bg-transparent focus:border-kite-blue disabled:opacity-60"
                             value={withdrawFormData.completedMonths}
                             onChange={(e) =>
                             setWithdrawFormData({
@@ -2010,7 +2075,8 @@ export default function Investments() {
                               </label>{""}
                               <input
                             type="number"
-                            className="w-full border-b border-kite-border py-1.5 text-[13px] md:text-[14px] outline-none font-medium bg-transparent focus:border-kite-blue"
+                            disabled={isInvestor}
+                            className="w-full border-b border-kite-border py-1.5 text-[13px] md:text-[14px] outline-none font-medium bg-transparent focus:border-kite-blue disabled:opacity-60"
                             value={withdrawFormData.rmasCommission}
                             onChange={(e) =>
                             setWithdrawFormData({
@@ -2028,7 +2094,8 @@ export default function Investments() {
                               </label>{""}
                               <input
                             type="number"
-                            className="w-full border-b border-kite-border py-1.5 text-[13px] md:text-[14px] outline-none font-medium bg-transparent focus:border-kite-red text-[#DF514C] dark:text-[#E25F5B]"
+                            disabled={isInvestor}
+                            className="w-full border-b border-kite-border py-1.5 text-[13px] md:text-[14px] outline-none font-medium bg-transparent focus:border-kite-red text-[#DF514C] dark:text-[#E25F5B] disabled:opacity-60"
                             value={withdrawFormData.happyIncomeTax}
                             onChange={(e) =>
                             setWithdrawFormData({

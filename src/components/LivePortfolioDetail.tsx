@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { ArrowLeft, MoreVertical, CheckCircle } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { useAppContext } from "../utils/AppContext";
@@ -15,7 +15,9 @@ export function LivePortfolioDetail({
   onBuyClick,
   onSellClick,
 }: any) {
-  const { state, dispatch } = useAppContext();
+  const { state, role, dispatch } = useAppContext();
+  const isInvestorRole = role === "INVESTOR";
+  const isReadOnly = role === "BUSINESS_OWNER";
   const { marketState } = useMarketSimulation();
 
   const [selectedInvestmentIds, setSelectedInvestmentIds] = useState<string[]>(
@@ -41,6 +43,29 @@ export function LivePortfolioDetail({
       setWithdrawStep(0);
     }
   }, [selectedInvestment]);
+
+  const confirmWithdrawRef = useRef<() => void>(() => {});
+
+  useKeyboardShortcuts({
+    'enter': (e) => {
+      if (withdrawStep === 1) {
+        e.preventDefault();
+        confirmWithdrawRef.current();
+      }
+    },
+    'shift+enter': (e) => {
+      if (withdrawStep === 1) {
+        e.preventDefault();
+        confirmWithdrawRef.current();
+      }
+    },
+    'shift': (e) => {
+      if (withdrawStep === 1) {
+        e.preventDefault();
+        confirmWithdrawRef.current();
+      }
+    }
+  }, Boolean(selectedInvestment) && withdrawStep === 1);
 
   // Inject modalCode
   if (!selectedInvestment) return null;
@@ -76,27 +101,6 @@ export function LivePortfolioDetail({
         rmasMarketCover: 0,
       };
     };
-    useKeyboardShortcuts({
-    'enter': (e) => {
-      if (withdrawStep === 1) {
-        e.preventDefault();
-        handleConfirmWithdraw();
-      }
-    },
-    'shift+enter': (e) => {
-      if (withdrawStep === 1) {
-        e.preventDefault();
-        handleConfirmWithdraw();
-      }
-    },
-    'shift': (e) => {
-      if (withdrawStep === 1) {
-        e.preventDefault();
-        handleConfirmWithdraw();
-      }
-    }
-  }, withdrawStep === 1);
-
   const handleConfirmWithdraw = () => {
       const profitDetails = calculateLiveProfit();
       const prematurePenalty = Math.max(
@@ -140,6 +144,7 @@ export function LivePortfolioDetail({
       setSelectedInvestment(null);
       setWithdrawStep(0);
     };
+    confirmWithdrawRef.current = handleConfirmWithdraw;
     const expectedFixedProfit = activeGroupedInvestments.reduce(
       (sum: number, i: any) => sum + (i.amount * i.interestRate) / 100,
       0,
@@ -197,7 +202,7 @@ export function LivePortfolioDetail({
             {""}
             <div className="flex items-center relative">
               {""}
-              {selectedInvestment.status === "active" && (
+              {selectedInvestment.status === "active" && !isReadOnly && (
                 <div className="relative">
                   {""}
                   <button
@@ -357,10 +362,10 @@ export function LivePortfolioDetail({
                       <div className="text-right">
                         {""}
                         <span
-                          className={"inline-flex items-center px-1.5 py-0.5 rounded-[4px] text-[10px] md:text-[11px] font-medium" +
+                          className={"inline-flex items-center px-1.5 py-0.5 rounded-[4px] text-[10px] md:text-[11px] font-medium " +
                             (overallTrend >= 0
-                              ?"bg-[#E6F6ED] dark:bg-[#5B9A5D]/$1 text-[#4CAF50] dark:text-[#5B9A5D]"
-                              :"bg-[#FCEBEB] dark:bg-[#E25F5B]/$1 text-[#DF514C] dark:text-[#E25F5B]")
+                              ?"bg-[#E6F6ED] dark:bg-[#5B9A5D]/10 text-[#4CAF50] dark:text-[#5B9A5D]"
+                              :"bg-[#FCEBEB] dark:bg-[#E25F5B]/10 text-[#DF514C] dark:text-[#E25F5B]")
                           }
                         >
                           {""}
@@ -460,9 +465,9 @@ export function LivePortfolioDetail({
                           {""}
                           <p className="text-[11px] md:text-[12px] font-medium text-kite-text-light uppercase tracking-[0.5px] mb-3">
                             {""}
-                            {selectedInvestment.status ==="active"
-                              ?"SELECT QUANTITIES TO BOOK PROFIT"
-                              :"SELECT QUANTITIES TO VIEW"}{""}
+                            {selectedInvestment.status === "active" && !isReadOnly
+                              ? "SELECT QUANTITIES TO BOOK PROFIT"
+                              : "SELECT QUANTITIES TO VIEW"}{""}
                           </p>{""}
                           <div className="space-y-3 max-h-48 overflow-y-auto pr-1 mt-2">
                             {""}
@@ -470,9 +475,9 @@ export function LivePortfolioDetail({
                               {""}
                               <span className="text-[13px] md:text-[14px] text-kite-text">
                                 {""}
-                                {selectedInvestment.status ==="active"
-                                  ?"Withdraw All Quantities"
-                                  :"View All Quantities"}{""}
+                                {selectedInvestment.status === "active" && !isReadOnly
+                                  ? "Withdraw All Quantities"
+                                  : "View All Quantities"}{""}
                               </span>{""}
                               <div className="relative">
                                 {""}
@@ -610,7 +615,8 @@ export function LivePortfolioDetail({
                               </label>{""}
                               <input
                                 type="number"
-                                className="w-full border-b border-kite-blue/30 py-1.5 text-[13px] md:text-[14px] outline-none font-medium bg-transparent focus:border-kite-blue"
+                                disabled={isInvestorRole}
+                                className="w-full border-b border-kite-blue/30 py-1.5 text-[13px] md:text-[14px] outline-none font-medium bg-transparent focus:border-kite-blue disabled:opacity-60"
                                 value={withdrawFormData.completedMonths}
                                 onChange={(e) =>
                                   setWithdrawFormData({
@@ -628,7 +634,8 @@ export function LivePortfolioDetail({
                               </label>{""}
                               <input
                                 type="number"
-                                className="w-full border-b border-kite-border py-1.5 text-[13px] md:text-[14px] outline-none font-medium bg-transparent focus:border-kite-blue"
+                                disabled={isInvestorRole}
+                                className="w-full border-b border-kite-border py-1.5 text-[13px] md:text-[14px] outline-none font-medium bg-transparent focus:border-kite-blue disabled:opacity-60"
                                 value={withdrawFormData.rmasCommission}
                                 onChange={(e) =>
                                   setWithdrawFormData({
@@ -646,7 +653,8 @@ export function LivePortfolioDetail({
                               </label>{""}
                               <input
                                 type="number"
-                                className="w-full border-b border-kite-border py-1.5 text-[13px] md:text-[14px] outline-none font-medium bg-transparent focus:border-kite-red text-[#DF514C] dark:text-[#E25F5B]"
+                                disabled={isInvestorRole}
+                                className="w-full border-b border-kite-border py-1.5 text-[13px] md:text-[14px] outline-none font-medium bg-transparent focus:border-kite-red text-[#DF514C] dark:text-[#E25F5B] disabled:opacity-60"
                                 value={withdrawFormData.happyIncomeTax}
                                 onChange={(e) =>
                                   setWithdrawFormData({
@@ -801,7 +809,7 @@ export function LivePortfolioDetail({
                                 </>
                 </div>
                 {withdrawStep === 0 &&
-                  selectedInvestment.status === "active" && (
+                  selectedInvestment.status === "active" && !isReadOnly && (
                     <div className="md:hidden">
                     <MobilePortfolioSummary
                       invested={formatINR(totalAmount)}
@@ -847,7 +855,7 @@ export function LivePortfolioDetail({
                     />
                   </div>
                 )}
-{withdrawStep === 1 && (
+{withdrawStep === 1 && !isReadOnly && (
             <div className="shrink-0 p-3 md:p-4 z-20">
               {""}
               <div className="md:hidden">
