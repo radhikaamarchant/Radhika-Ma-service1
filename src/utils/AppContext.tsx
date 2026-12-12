@@ -1069,12 +1069,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     let isMounted = true;
     const unsubInvDirectory = onSnapshot(
-      query(collection(db, "investors"), limit(250)),
+      query(collection(db, "investors"), limit(2000)),
       (snap) => {
         if (!isMounted) return;
-        const sanitized = snap.docs.map((d) => {
+        const seenIds = new Set<string>();
+        const sanitized: Investor[] = [];
+        snap.docs.forEach((d) => {
           const data = d.data() as Investor;
-          return sanitizeInvestorForTransferDirectory({ ...data, id: data.id || d.id });
+          const resolvedId = String(data.id || d.id).trim();
+          if (!resolvedId || seenIds.has(resolvedId)) return;
+          seenIds.add(resolvedId);
+          sanitized.push(sanitizeInvestorForTransferDirectory({ ...data, id: resolvedId }));
         });
         setInvestorTransferDirectory(sanitized);
       },

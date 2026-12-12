@@ -256,21 +256,30 @@ export function sanitizeInvestmentForInvestor(investment: Investment): Investmen
 }
 
 export function sanitizeInvestorForTransferDirectory(investor: Investor): Investor {
+  const rawInvestorId = investor.investorId ?? (investor as any).code ?? "";
+  const cleanInvestorId = String(rawInvestorId).trim();
+  const cleanName = String(
+    investor.name ||
+      investor.shortName ||
+      investor.bankDetails?.accountHolderName ||
+      (cleanInvestorId ? `Investor ${cleanInvestorId}` : "")
+  ).trim();
+
   return {
-    id: investor.id,
-    investorId: investor.investorId,
-    name: investor.name,
-    shortName: investor.shortName,
+    id: String(investor.id || "").trim(),
+    investorId: cleanInvestorId,
+    name: cleanName,
+    shortName: String(investor.shortName || "").trim(),
     photoUrl: investor.photoUrl,
     totalInvested: 0,
     joinDate: "",
     rmasServiceCharge: 0,
     bankDetails: investor.bankDetails
       ? {
-          bankName: investor.bankDetails.bankName || "",
-          accountNumber: investor.bankDetails.accountNumber || "",
-          ifscCode: investor.bankDetails.ifscCode || "",
-          accountHolderName: investor.bankDetails.accountHolderName || "",
+          bankName: String(investor.bankDetails.bankName || ""),
+          accountNumber: String(investor.bankDetails.accountNumber || ""),
+          ifscCode: String(investor.bankDetails.ifscCode || ""),
+          accountHolderName: String(investor.bankDetails.accountHolderName || ""),
         }
       : {
           bankName: "",

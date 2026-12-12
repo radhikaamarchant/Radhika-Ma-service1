@@ -192,13 +192,13 @@ export default function InvestorTransferModal({
     return otherInvestors
       .filter(
         (i) =>
-          (i.investorId && i.investorId.toLowerCase().includes(q)) ||
-          (i.id && i.id.toLowerCase().includes(q)) ||
-          (i.name && i.name.toLowerCase().includes(q)) ||
+          (i.investorId !== undefined && i.investorId !== null && String(i.investorId).toLowerCase().includes(q)) ||
+          (i.id && String(i.id).toLowerCase().includes(q)) ||
+          (i.name && String(i.name).toLowerCase().includes(q)) ||
           (i.bankDetails?.accountHolderName &&
-            i.bankDetails.accountHolderName.toLowerCase().includes(q)) ||
+            String(i.bankDetails.accountHolderName).toLowerCase().includes(q)) ||
           (i.bankDetails?.bankName &&
-            i.bankDetails.bankName.toLowerCase().includes(q)) ||
+            String(i.bankDetails.bankName).toLowerCase().includes(q)) ||
           (i.bankDetails?.accountNumber &&
             String(i.bankDetails.accountNumber).toLowerCase().includes(q))
       )

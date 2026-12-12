@@ -36,18 +36,24 @@ import {
 } from "lucide-react";
 import { db } from "../utils/firebase";
 import { useAppContext } from "../utils/AppContext";
-import { ChatMessage, ChatRoom, Investor } from "../types";
+import { ChatMessage, ChatRoom, Investor, InvestorPresence } from "../types";
 import ImageCropModal from "../components/ImageCropModal";
 import { useMobileBackNavigation } from "../hooks/useMobileBackNavigation";
 import { triggerSelectionHaptic } from "../utils/haptics";
 import {
   FIVE_HOURS_MS,
   MUTUAL_SEEN_GRACE_MS,
+  PRESENCE_HEARTBEAT_MS,
   buildDmRoomId,
   computeUnreadRoomCount,
+  extractInlineSlashIds,
+  findInvestorBySlashToken,
   formatChatTime,
   formatRemainingTtl,
+  isInvestorOnline,
   isRoomUnreadForUser,
+  matchesInvestorSearch,
+  parseSlashIdCommand,
   partitionMessagesByExpiry,
   shouldAutoClearDmHistory,
 } from "../utils/chatHelpers";
@@ -62,12 +68,14 @@ function InvestorAvatar({
   name,
   photoUrl,
   isGroup = false,
+  isOnline = false,
   sizeClass = "w-10 h-10",
   textClass = "text-xs",
 }: {
   name?: string;
   photoUrl?: string;
   isGroup?: boolean;
+  isOnline?: boolean;
   sizeClass?: string;
   textClass?: string;
 }) {
@@ -81,19 +89,27 @@ function InvestorAvatar({
   }, [name, isGroup]);
 
   return (
-    <div
-      className={`${sizeClass} rounded-full shrink-0 overflow-hidden flex items-center justify-center font-semibold border border-[#ECEFF3] dark:border-[#2F3336] ${
-        isGroup
-          ? "bg-[#EEF4FF] dark:bg-[#1D2B3A] text-[#387DFF] dark:text-[#1D9BF0]"
-          : "bg-[#F4F5F7] dark:bg-[#1D1F23] text-[#111827] dark:text-[#E7E9EA]"
-      } ${textClass}`}
-    >
-      {photoUrl ? (
-        <img src={photoUrl} alt={name || "Avatar"} className="w-full h-full object-cover" />
-      ) : isGroup ? (
-        <Users className="w-[46%] h-[46%]" />
-      ) : (
-        <span>{initials}</span>
+    <div className="relative shrink-0">
+      <div
+        className={`${sizeClass} rounded-full overflow-hidden flex items-center justify-center font-semibold border border-[#ECEFF3] dark:border-[#2F3336] ${
+          isGroup
+            ? "bg-[#EEF4FF] dark:bg-[#1D2B3A] text-[#387DFF] dark:text-[#1D9BF0]"
+            : "bg-[#F4F5F7] dark:bg-[#1D1F23] text-[#111827] dark:text-[#E7E9EA]"
+        } ${textClass}`}
+      >
+        {photoUrl ? (
+          <img src={photoUrl} alt={name || "Avatar"} className="w-full h-full object-cover" />
+        ) : isGroup ? (
+          <Users className="w-[46%] h-[46%]" />
+        ) : (
+          <span>{initials}</span>
+        )}
+      </div>
+      {!isGroup && isOnline && (
+        <span
+          className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#000000]"
+          aria-label="Online"
+        />
       )}
     </div>
   );
@@ -107,8 +123,13 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
       return state.investors[0];
     }
     const linkedId = state.currentUser?.linkedInvestorId;
-    if (linkedId) {
-      const found = state.transferRecipients.find((r) => r.id === linkedId);
+    const linkedCode = state.currentUser?.linkedInvestorCode;
+    if (linkedId || linkedCode) {
+      const found = state.transferRecipients.find(
+        (r) =>
+          (linkedId && r.id === linkedId) ||
+          (linkedCode && String(r.investorId || "") === String(linkedCode)),
+      );
       if (found) return found;
     }
     return null;
@@ -116,7 +137,7 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
 
   const myId = myInvestor?.id || "";
   const myName = myInvestor?.name || state.currentUser?.name || "Investor";
-  const myCode = myInvestor?.investorId || state.currentUser?.userId || "";
+  const myCode = String(myInvestor?.investorId || state.currentUser?.userId || "");
   const myPhotoUrl = myInvestor?.photoUrl || state.currentUser?.photoUrl || "";
 
   // Map all known investors by ID for fast lookups (DMs + Group member names/avatars)
@@ -132,9 +153,18 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
   }, [state.transferRecipients, state.investors]);
 
   const peerInvestors = useMemo(() => {
-    return state.transferRecipients
-      .filter((inv) => inv.id && inv.id !== myId)
-      .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+    const seen = new Set<string>();
+    const list: Investor[] = [];
+    for (const inv of state.transferRecipients) {
+      if (!inv?.id || inv.id === myId || seen.has(inv.id)) continue;
+      seen.add(inv.id);
+      list.push(inv);
+    }
+    return list.sort((a, b) =>
+      String(a.name || a.shortName || a.investorId || "").localeCompare(
+        String(b.name || b.shortName || b.investorId || ""),
+      ),
+    );
   }, [state.transferRecipients, myId]);
 
   const [rooms, setRooms] = useState<ChatRoom[]>([]);
@@ -150,6 +180,8 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [mutualCountdownSec, setMutualCountdownSec] = useState<number | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [presenceMap, setPresenceMap] = useState<Record<string, InvestorPresence>>({});
+  const [confirmClearGroupChat, setConfirmClearGroupChat] = useState(false);
 
   // Create Group Modal State
   const [showCreateGroup, setShowCreateGroup] = useState(false);
@@ -184,13 +216,102 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
   const purgingRoomRef = useRef<Set<string>>(new Set());
   const markingSeenIdsRef = useRef<Set<string>>(new Set());
 
-  // Live clock every 15s for accurate 5-hour countdown & auto-expiry
+  // Live clock every 15s for accurate 5-hour DM countdown & presence freshness
   useEffect(() => {
     const id = setInterval(() => {
       setNowMs(Date.now());
     }, 15000);
     return () => clearInterval(id);
   }, []);
+
+  // Live Investor Online Presence publisher & subscriber
+  useEffect(() => {
+    if (!myId) return;
+
+    const presenceRef = doc(db, "investorPresence", myId);
+    const publishPresence = async (online: boolean) => {
+      try {
+        await setDoc(
+          presenceRef,
+          {
+            id: myId,
+            investorId: myCode,
+            isOnline: online,
+            lastActiveMs: Date.now(),
+          },
+          { merge: true },
+        );
+      } catch {
+        // Ignore transient offline errors
+      }
+    };
+
+    if (document.visibilityState === "visible") {
+      publishPresence(true);
+    }
+
+    const heartbeat = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        publishPresence(true);
+      }
+    }, PRESENCE_HEARTBEAT_MS);
+
+    const handleVisibilityChange = () => {
+      publishPresence(document.visibilityState === "visible");
+    };
+    const handleFocus = () => {
+      publishPresence(true);
+    };
+    const handlePageHide = () => {
+      publishPresence(false);
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("focus", handleFocus);
+    window.addEventListener("pagehide", handlePageHide);
+    window.addEventListener("beforeunload", handlePageHide);
+
+    return () => {
+      clearInterval(heartbeat);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("pagehide", handlePageHide);
+      window.removeEventListener("beforeunload", handlePageHide);
+      publishPresence(false);
+    };
+  }, [myId, myCode]);
+
+  useEffect(() => {
+    if (!myId) {
+      setPresenceMap({});
+      return;
+    }
+
+    const qPresence = query(collection(db, "investorPresence"), limit(1000));
+    const unsubscribe = onSnapshot(
+      qPresence,
+      (snap) => {
+        const next: Record<string, InvestorPresence> = {};
+        snap.forEach((d) => {
+          const data = d.data() as InvestorPresence;
+          const id = String(data.id || d.id).trim();
+          if (id) next[id] = { ...data, id };
+        });
+        setPresenceMap(next);
+      },
+      (err) => console.warn("Presence listener warning:", err),
+    );
+
+    return () => unsubscribe();
+  }, [myId]);
+
+  const isPeerOnline = useCallback(
+    (peerId?: string | null) => {
+      if (!peerId) return false;
+      return isInvestorOnline(presenceMap[peerId], nowMs);
+    },
+    [presenceMap, nowMs],
+  );
 
   // Toggle mobile body class so global Mobile Header hides when thread is open
   useEffect(() => {
@@ -200,6 +321,10 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
       document.body.classList.remove("chat-thread-open");
     };
   }, [isActive, activeRoomId]);
+
+  useEffect(() => {
+    setConfirmClearGroupChat(false);
+  }, [activeRoomId]);
 
   const handleCloseThread = useCallback(() => {
     setShowGroupInfo(false);
@@ -353,26 +478,28 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
   }, [activeRoomId]);
 
   const { active: activeMessages, expired: expiredMessages } = useMemo(
-    () => partitionMessagesByExpiry(rawMessages, nowMs),
-    [rawMessages, nowMs],
+    () => partitionMessagesByExpiry(rawMessages, nowMs, activeRoom?.type || "dm"),
+    [rawMessages, nowMs, activeRoom?.type],
   );
 
-  // Auto-purge 5-hour expired messages from Firestore immediately
+  // Auto-purge 5-hour expired messages ONLY in 1-on-1 DMs (Group chats never auto-expire)
   useEffect(() => {
-    if (!activeRoomId || !messagesLoaded || expiredMessages.length === 0) return;
+    if (!activeRoomId || !messagesLoaded || activeRoom?.type === "group" || expiredMessages.length === 0) {
+      return;
+    }
     const resetPreview = activeMessages.length === 0;
     deleteMessagesBatch(activeRoomId, expiredMessages, resetPreview);
-  }, [activeRoomId, messagesLoaded, expiredMessages, activeMessages.length, deleteMessagesBatch]);
+  }, [activeRoomId, activeRoom?.type, messagesLoaded, expiredMessages, activeMessages.length, deleteMessagesBatch]);
 
-  // Also clear stale expired preview on room card if its lastMessageExpiresAtMs <= nowMs
+  // Opportunistically clean stale expired previews ONLY on 1-on-1 DM rooms
   useEffect(() => {
     rooms.forEach((room) => {
+      if (room.type === "group") return;
       if (
         room.lastMessageText &&
         room.lastMessageExpiresAtMs &&
         room.lastMessageExpiresAtMs <= nowMs
       ) {
-        // Opportunistically clean expired room preview and messages in background
         const lockKey = `${room.id}:room-ttl`;
         if (purgingRoomRef.current.has(lockKey)) return;
         purgingRoomRef.current.add(lockKey);
@@ -542,6 +669,8 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
           photoUrl: room.photoUrl || "",
           code: `${room.memberIds.length} members`,
           isGroup: true,
+          peerId: "",
+          isOnline: false,
         };
       }
       const peerId = room.memberIds.find((id) => id !== myId) || "";
@@ -552,9 +681,11 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
         photoUrl: peer?.photoUrl || "",
         code: peer?.investorId || "",
         isGroup: false,
+        peerId,
+        isOnline: isPeerOnline(peerId),
       };
     },
-    [myId, investorById],
+    [myId, investorById, isPeerOnline],
   );
 
   // Open or create deterministic 1-on-1 DM room with another investor
@@ -591,7 +722,7 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
     setTimeout(() => composerInputRef.current?.focus(), 60);
   };
 
-  // Send message inside active thread
+  // Send message inside active thread (Group chats have NO expiry / expiresAtMs: 0)
   const handleSendMessage = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const cleanText = draftText.trim();
@@ -600,6 +731,8 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
     setIsSending(true);
     setDraftText("");
     const now = Date.now();
+    const isGroup = activeRoom?.type === "group";
+    const expiresAtMs = isGroup ? 0 : now + FIVE_HOURS_MS;
     const msgId = `msg_${now}_${Math.random().toString(36).slice(2, 8)}`;
 
     const messagePayload: ChatMessage = {
@@ -611,7 +744,7 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
       senderPhotoUrl: myPhotoUrl,
       text: cleanText,
       createdAtMs: now,
-      expiresAtMs: now + FIVE_HOURS_MS,
+      expiresAtMs,
       seenBy: [myId],
     };
 
@@ -623,7 +756,7 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
         lastMessageSenderId: myId,
         lastMessageSenderName: myName,
         lastMessageAtMs: now,
-        lastMessageExpiresAtMs: now + FIVE_HOURS_MS,
+        lastMessageExpiresAtMs: expiresAtMs,
         lastMessageSeenBy: [myId],
         updatedAtMs: now,
       });
@@ -638,12 +771,68 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
     }
   };
 
-  // Clear mutual seen manually
-  const handleManualClearHistory = async () => {
-    if (!activeRoomId || activeMessages.length === 0) return;
+  // Manually delete a single message (and keep room snippet synced with previous message if needed)
+  const handleDeleteSingleMessage = async (msg: ChatMessage) => {
+    if (!activeRoomId || !myId) return;
+    const isAdmin =
+      activeRoom?.type === "group" &&
+      ((activeRoom.adminIds || []).includes(myId) || activeRoom.createdBy === myId);
+    if (msg.senderId !== myId && !isAdmin) return;
+
     triggerSelectionHaptic();
-    await deleteMessagesBatch(activeRoomId, activeMessages, true);
-    showTempNotice("Chat history cleared.");
+    try {
+      await deleteDoc(doc(db, "investorChats", activeRoomId, "messages", msg.id));
+      const remaining = activeMessages.filter((m) => m.id !== msg.id);
+      const isDeletingLast = activeMessages[activeMessages.length - 1]?.id === msg.id;
+      if (isDeletingLast) {
+        const nextLatest = remaining[remaining.length - 1];
+        await updateDoc(doc(db, "investorChats", activeRoomId), nextLatest
+          ? {
+              lastMessageText: nextLatest.text,
+              lastMessageSenderId: nextLatest.senderId,
+              lastMessageSenderName: nextLatest.senderName,
+              lastMessageAtMs: nextLatest.createdAtMs,
+              lastMessageExpiresAtMs: nextLatest.expiresAtMs || 0,
+              lastMessageSeenBy: nextLatest.seenBy || [nextLatest.senderId],
+              updatedAtMs: Date.now(),
+            }
+          : {
+              lastMessageText: "",
+              lastMessageSenderId: "",
+              lastMessageSenderName: "",
+              lastMessageAtMs: 0,
+              lastMessageExpiresAtMs: 0,
+              lastMessageSeenBy: [],
+              updatedAtMs: Date.now(),
+            });
+      }
+      showTempNotice("Message deleted.");
+    } catch (err) {
+      console.warn("Delete message error:", err);
+      showTempNotice("Could not delete message.");
+    }
+  };
+
+  // Manually clear all chat history in active thread
+  const handleManualClearHistory = async () => {
+    if (!activeRoomId) return;
+    triggerSelectionHaptic();
+    setConfirmClearGroupChat(false);
+    try {
+      const snap = await getDocs(
+        query(collection(db, "investorChats", activeRoomId, "messages"), limit(500)),
+      );
+      const allMsgs: ChatMessage[] = [];
+      snap.forEach((d) => {
+        const data = d.data() as ChatMessage;
+        allMsgs.push({ ...data, id: data.id || d.id });
+      });
+      await deleteMessagesBatch(activeRoomId, allMsgs, true);
+      showTempNotice("Chat history cleared.");
+    } catch (err) {
+      console.warn("Clear chat history error:", err);
+      showTempNotice("Failed to clear chat.");
+    }
   };
 
   // Image file picker for Group creation or Group edit -> opens ImageCropModal
@@ -807,6 +996,26 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
     }
   };
 
+  const handleAddAllMembersToGroup = async (investorIds: string[]) => {
+    if (!activeRoom || activeRoom.type !== "group" || !isGroupAdmin || investorIds.length === 0) {
+      return;
+    }
+    const existingSet = new Set(activeRoom.memberIds);
+    const toAdd = investorIds.filter((id) => id && !existingSet.has(id));
+    if (toAdd.length === 0) return;
+    try {
+      await updateDoc(doc(db, "investorChats", activeRoom.id), {
+        memberIds: arrayUnion(...toAdd),
+        updatedAtMs: Date.now(),
+      });
+      triggerSelectionHaptic();
+      showTempNotice(`Added ${toAdd.length} investors to group.`);
+    } catch (err) {
+      console.warn("Add all members failed:", err);
+      showTempNotice("Failed to add all investors.");
+    }
+  };
+
   const handleToggleGroupAdminRole = async (memberId: string) => {
     if (!activeRoom || activeRoom.type !== "group" || !isGroupAdmin) return;
     const currentAdmins = activeRoom.adminIds && activeRoom.adminIds.length > 0
@@ -909,43 +1118,46 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
   // Filter rooms & directory investors
   const normalizedSearch = searchQuery.trim().toLowerCase();
 
-  const existingDmPeerIds = useMemo(() => {
-    const set = new Set<string>();
-    rooms.forEach((r) => {
-      if (r.type === "dm") {
-        const peerId = r.memberIds.find((id) => id !== myId);
-        if (peerId) set.add(peerId);
-      }
-    });
-    return set;
-  }, [rooms, myId]);
-
   const filteredRooms = useMemo(() => {
     return rooms.filter((room) => {
       if (filterTab === "direct" && room.type !== "dm") return false;
       if (filterTab === "groups" && room.type !== "group") return false;
       if (!normalizedSearch) return true;
       const disp = getRoomDisplay(room);
-      return (
-        disp.title.toLowerCase().includes(normalizedSearch) ||
-        disp.code.toLowerCase().includes(normalizedSearch) ||
-        (room.lastMessageText || "").toLowerCase().includes(normalizedSearch)
-      );
+      if (
+        String(disp.title || "").toLowerCase().includes(normalizedSearch) ||
+        String(disp.code || "").toLowerCase().includes(normalizedSearch) ||
+        String(room.description || "").toLowerCase().includes(normalizedSearch) ||
+        String(room.lastMessageText || "").toLowerCase().includes(normalizedSearch)
+      ) {
+        return true;
+      }
+      return room.memberIds.some((memberId) => {
+        if (memberId === myId) return false;
+        const memberInv = investorById.get(memberId);
+        return memberInv ? matchesInvestorSearch(memberInv, searchQuery) : false;
+      });
     });
-  }, [rooms, filterTab, normalizedSearch, getRoomDisplay]);
+  }, [rooms, filterTab, normalizedSearch, searchQuery, getRoomDisplay, myId, investorById]);
+
+  const shownDmPeerIds = useMemo(() => {
+    const set = new Set<string>();
+    filteredRooms.forEach((r) => {
+      if (r.type === "dm") {
+        const peerId = r.memberIds.find((id) => id !== myId);
+        if (peerId) set.add(peerId);
+      }
+    });
+    return set;
+  }, [filteredRooms, myId]);
 
   const directoryPeers = useMemo(() => {
     if (filterTab === "groups") return [];
     return peerInvestors.filter((inv) => {
-      // When searching, show all matching investors; otherwise show peers not already in active rooms list
-      if (!normalizedSearch && existingDmPeerIds.has(inv.id)) return false;
-      if (!normalizedSearch) return true;
-      return (
-        (inv.name || "").toLowerCase().includes(normalizedSearch) ||
-        (inv.investorId || "").toLowerCase().includes(normalizedSearch)
-      );
+      if (shownDmPeerIds.has(inv.id)) return false;
+      return matchesInvestorSearch(inv, searchQuery);
     });
-  }, [peerInvestors, filterTab, normalizedSearch, existingDmPeerIds]);
+  }, [peerInvestors, filterTab, searchQuery, shownDmPeerIds]);
 
   const activeRoomDisplay = useMemo(
     () => (activeRoom ? getRoomDisplay(activeRoom) : null),
@@ -967,8 +1179,55 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
         photoUrl: fallbackDmPeer.photoUrl || "",
         code: fallbackDmPeer.investorId,
         isGroup: false,
+        peerId: fallbackDmPeer.id,
+        isOnline: isPeerOnline(fallbackDmPeer.id),
       }
     : null);
+
+  // /id number quick-jump detection in left Search bar & bottom Composer
+  const searchSlashToken = useMemo(() => parseSlashIdCommand(searchQuery), [searchQuery]);
+  const searchSlashInvestor = useMemo(
+    () => (searchSlashToken ? findInvestorBySlashToken(searchSlashToken, peerInvestors) : null),
+    [searchSlashToken, peerInvestors],
+  );
+
+  const composerSlashToken = useMemo(() => parseSlashIdCommand(draftText), [draftText]);
+  const composerSlashMatches = useMemo(() => {
+    const trimmed = draftText.trim();
+    if (!trimmed.startsWith("/")) return [];
+    if (composerSlashToken) {
+      const exact = findInvestorBySlashToken(composerSlashToken, peerInvestors);
+      if (exact) return [exact];
+      return peerInvestors.filter((inv) => matchesInvestorSearch(inv, composerSlashToken)).slice(0, 5);
+    }
+    const partial = trimmed.replace(/^\/(?:id[\s:=]*)?/i, "").trim();
+    if (!partial) return peerInvestors.slice(0, 5);
+    return peerInvestors.filter((inv) => matchesInvestorSearch(inv, partial)).slice(0, 5);
+  }, [draftText, composerSlashToken, peerInvestors]);
+
+  // Filtered peer list for Create Group Modal + Select All helpers
+  const filteredCreatePeers = useMemo(
+    () => peerInvestors.filter((inv) => matchesInvestorSearch(inv, groupMemberSearch)),
+    [peerInvestors, groupMemberSearch],
+  );
+  const areAllFilteredCreateSelected = useMemo(
+    () =>
+      filteredCreatePeers.length > 0 &&
+      filteredCreatePeers.every((inv) => selectedMemberIds.includes(inv.id)),
+    [filteredCreatePeers, selectedMemberIds],
+  );
+  const handleToggleSelectAllCreate = () => {
+    if (filteredCreatePeers.length === 0) return;
+    triggerSelectionHaptic();
+    const visibleIds = filteredCreatePeers.map((i) => i.id);
+    if (areAllFilteredCreateSelected) {
+      const visibleSet = new Set(visibleIds);
+      setSelectedMemberIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+      setSelectedAdminIds((prev) => prev.filter((id) => id === myId || !visibleSet.has(id)));
+    } else {
+      setSelectedMemberIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  };
 
   if (!myId) {
     return (
@@ -1018,14 +1277,21 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
               </button>
             </div>
 
-            {/* Search Input */}
+            {/* Search Input (Supports Name, ID, or /id 123456 quick direct DM) */}
             <div className="relative flex items-center bg-[#F4F5F7] dark:bg-[#16181C] border border-[#E5E7EB] dark:border-[#2F3336] rounded-md px-3 min-h-[40px]">
               <Search className="w-4 h-4 text-[#6B7280] dark:text-[#71767B] shrink-0 mr-2" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search investors, ID or groups..."
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && searchSlashInvestor) {
+                    e.preventDefault();
+                    handleOpenDmWithInvestor(searchSlashInvestor);
+                    setSearchQuery("");
+                  }
+                }}
+                placeholder="Search name, ID or /id 123456..."
                 className="w-full bg-transparent text-[13px] text-[#111827] dark:text-[#E7E9EA] placeholder-[#9CA3AF] dark:placeholder-[#71767B] outline-none border-none p-0"
               />
               {searchQuery && (
@@ -1039,6 +1305,37 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                 </button>
               )}
             </div>
+
+            {searchSlashInvestor && (
+              <button
+                type="button"
+                onClick={() => {
+                  handleOpenDmWithInvestor(searchSlashInvestor);
+                  setSearchQuery("");
+                }}
+                className="w-full mt-2 px-3 py-2 rounded-md bg-[#EEF4FF] dark:bg-[#16202A] border border-[#BFDBFE] dark:border-[#253341] flex items-center justify-between gap-2 text-left"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <InvestorAvatar
+                    name={searchSlashInvestor.name}
+                    photoUrl={searchSlashInvestor.photoUrl}
+                    isOnline={isPeerOnline(searchSlashInvestor.id)}
+                    sizeClass="w-8 h-8"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-[12px] font-semibold truncate text-[#1E3A8A] dark:text-white">
+                      {searchSlashInvestor.name}
+                    </p>
+                    <p className="text-[11px] text-[#3B82F6] dark:text-[#1D9BF0]">
+                      Direct DM · ID: {searchSlashInvestor.investorId}
+                    </p>
+                  </div>
+                </div>
+                <span className="text-[11px] font-semibold text-[#387DFF] dark:text-[#1D9BF0] shrink-0">
+                  Message →
+                </span>
+              </button>
+            )}
 
             {/* Segmented Filter Tabs */}
             <div className="grid grid-cols-3 gap-1 mt-2.5 p-0.5 rounded-md bg-[#F4F5F7] dark:bg-[#16181C] border border-[#E5E7EB] dark:border-[#2F3336]">
@@ -1081,7 +1378,9 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                   const isSelected = activeRoomId === room.id;
                   const snippetValid =
                     room.lastMessageText &&
-                    (!room.lastMessageExpiresAtMs || room.lastMessageExpiresAtMs > nowMs);
+                    (room.type === "group" ||
+                      !room.lastMessageExpiresAtMs ||
+                      room.lastMessageExpiresAtMs > nowMs);
 
                   return (
                     <button
@@ -1102,13 +1401,21 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                         name={disp.title}
                         photoUrl={disp.photoUrl}
                         isGroup={disp.isGroup}
+                        isOnline={disp.isOnline}
                         sizeClass="w-11 h-11"
                       />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[14px] font-medium truncate text-[#111827] dark:text-white">
-                            {disp.title}
-                          </span>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-[14px] font-medium truncate text-[#111827] dark:text-white">
+                              {disp.title}
+                            </span>
+                            {!disp.isGroup && disp.isOnline && (
+                              <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 shrink-0">
+                                Online
+                              </span>
+                            )}
+                          </div>
                           <span className="text-[11px] tabular-nums text-[#6B7280] dark:text-[#71767B] shrink-0">
                             {snippetValid && room.lastMessageAtMs
                               ? formatChatTime(room.lastMessageAtMs)
@@ -1134,15 +1441,15 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                                 ? `You: ${room.lastMessageText}`
                                 : room.lastMessageText
                               : room.type === "group"
-                              ? `${room.memberIds.length} members · No active history`
+                              ? `${room.memberIds.length} members · No messages yet`
                               : "No active history · Tap to message"}
                           </p>
                           <div className="flex items-center gap-1.5 shrink-0">
-                            {snippetValid && room.lastMessageExpiresAtMs && (
+                            {snippetValid && room.type !== "group" && room.lastMessageExpiresAtMs ? (
                               <span className="text-[10px] tabular-nums text-[#9CA3AF] dark:text-[#71767B]">
                                 {formatRemainingTtl(room.lastMessageExpiresAtMs, nowMs)}
                               </span>
-                            )}
+                            ) : null}
                             {unread && (
                               <span className="w-2.5 h-2.5 rounded-full bg-[#387DFF] dark:bg-[#1D9BF0]" />
                             )}
@@ -1161,31 +1468,42 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                 <div className="px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#6B7280] dark:text-[#71767B] bg-[#F9FAFB] dark:bg-[#0B0C0E]">
                   Verified Investors ({directoryPeers.length})
                 </div>
-                {directoryPeers.map((peer) => (
-                  <button
-                    key={peer.id}
-                    type="button"
-                    onClick={() => handleOpenDmWithInvestor(peer)}
-                    className="w-full text-left px-4 py-3 min-h-[60px] flex items-center gap-3 hover:bg-[#F8F9FA] dark:hover:bg-[#0D0F12] transition-colors border-b border-[#F1F3F6] dark:border-[#1D1F23]"
-                  >
-                    <InvestorAvatar
-                      name={peer.name}
-                      photoUrl={peer.photoUrl}
-                      sizeClass="w-10 h-10"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <p className="text-[14px] font-medium truncate text-[#111827] dark:text-white">
-                        {peer.name}
-                      </p>
-                      <p className="text-[11px] text-[#6B7280] dark:text-[#71767B] truncate">
-                        Investor ID: {peer.investorId}
-                      </p>
-                    </div>
-                    <span className="text-[12px] font-medium text-[#387DFF] dark:text-[#1D9BF0] shrink-0">
-                      Chat
-                    </span>
-                  </button>
-                ))}
+                {directoryPeers.map((peer) => {
+                  const online = isPeerOnline(peer.id);
+                  return (
+                    <button
+                      key={peer.id}
+                      type="button"
+                      onClick={() => handleOpenDmWithInvestor(peer)}
+                      className="w-full text-left px-4 py-3 min-h-[60px] flex items-center gap-3 hover:bg-[#F8F9FA] dark:hover:bg-[#0D0F12] transition-colors border-b border-[#F1F3F6] dark:border-[#1D1F23]"
+                    >
+                      <InvestorAvatar
+                        name={peer.name}
+                        photoUrl={peer.photoUrl}
+                        isOnline={online}
+                        sizeClass="w-10 h-10"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <p className="text-[14px] font-medium truncate text-[#111827] dark:text-white">
+                            {peer.name}
+                          </p>
+                          {online && (
+                            <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 shrink-0">
+                              Online
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-[#6B7280] dark:text-[#71767B] truncate">
+                          Investor ID: {peer.investorId}
+                        </p>
+                      </div>
+                      <span className="text-[12px] font-medium text-[#387DFF] dark:text-[#1D9BF0] shrink-0">
+                        Chat
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
 
@@ -1193,13 +1511,22 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
               <div className="px-6 py-12 text-center">
                 <MessageCircle className="w-8 h-8 mx-auto mb-2.5 text-[#9CA3AF] dark:text-[#52565B]" />
                 <p className="text-[14px] font-medium text-[#374151] dark:text-[#E7E9EA]">
-                  {filterTab === "groups" ? "No groups yet" : "No investors match your search"}
+                  {filterTab === "groups" ? "No matching groups" : "No investors match your search"}
                 </p>
                 <p className="text-[12px] text-[#6B7280] dark:text-[#71767B] mt-1">
                   {filterTab === "groups"
-                    ? "Create a group to collaborate with multiple investors."
+                    ? "Switch to All to search verified investors, or create a new group."
                     : "Try clearing the search box or create a new group chat."}
                 </p>
+                {filterTab === "groups" && searchQuery.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setFilterTab("all")}
+                    className="mt-3 px-3.5 py-1.5 rounded-md bg-[#387DFF] dark:bg-[#1D9BF0] text-white text-[12px] font-medium"
+                  >
+                    Search All Investors
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -1236,16 +1563,26 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                       name={headerInfo.title}
                       photoUrl={headerInfo.photoUrl}
                       isGroup={headerInfo.isGroup}
+                      isOnline={headerInfo.isOnline}
                       sizeClass="w-10 h-10"
                     />
                     <div className="min-w-0">
                       <h2 className="text-[15px] font-semibold truncate text-[#111827] dark:text-white leading-tight">
                         {headerInfo.title}
                       </h2>
-                      <p className="text-[11px] text-[#6B7280] dark:text-[#71767B] truncate mt-0.5">
-                        {headerInfo.isGroup
-                          ? `${activeRoom?.memberIds.length || 1} members · 5h history`
-                          : `${headerInfo.subtitle} · 5h ephemeral`}
+                      <p className="text-[11px] text-[#6B7280] dark:text-[#71767B] truncate mt-0.5 flex items-center gap-1.5">
+                        {headerInfo.isGroup ? (
+                          <span>{activeRoom?.memberIds.length || 1} members · Saved until deleted</span>
+                        ) : (
+                          <>
+                            {headerInfo.isOnline && (
+                              <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                                Online ·
+                              </span>
+                            )}
+                            <span>{headerInfo.subtitle} · 5h ephemeral</span>
+                          </>
+                        )}
                       </p>
                     </div>
                   </div>
@@ -1261,6 +1598,36 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                       Clear now
                     </button>
                   )}
+                  {headerInfo.isGroup && activeMessages.length > 0 && (
+                    confirmClearGroupChat ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearGroupChat(false)}
+                          className="min-h-[34px] px-2 py-1 rounded border border-[#E5E7EB] dark:border-[#2F3336] text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF]"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleManualClearHistory}
+                          className="min-h-[34px] px-2.5 py-1 rounded bg-[#DC2626] text-white text-[11px] font-medium"
+                        >
+                          Confirm Clear
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearGroupChat(true)}
+                        className="min-h-[36px] px-2.5 py-1 rounded-md border border-[#E5E7EB] dark:border-[#2F3336] text-[11px] font-medium text-[#DC2626] dark:text-[#F87171] hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors flex items-center gap-1"
+                        title="Manually clear group chat history"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Clear Chat</span>
+                      </button>
+                    )
+                  )}
                   {headerInfo.isGroup && (
                     <button
                       type="button"
@@ -1275,7 +1642,7 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                 </div>
               </div>
 
-              {/* Ephemeral & Mutual-Seen Policy Banner */}
+              {/* Ephemeral (DM) or Persistent (Group) Banner */}
               {statusNotice ? (
                 <div className="px-4 py-2 bg-[#EEF4FF] dark:bg-[#16202A] border-b border-[#DBEAFE] dark:border-[#253341] text-[12px] font-medium text-[#1D4ED8] dark:text-[#1D9BF0] flex items-center justify-center shrink-0">
                   {statusNotice}
@@ -1292,8 +1659,8 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                   <Clock className="w-3 h-3 shrink-0" />
                   <span>
                     {headerInfo.isGroup
-                      ? "Group messages auto-delete 5 hours after sending"
-                      : "Stays up to 5h if unseen · Deletes automatically once both reply & view"}
+                      ? "Group messages stay saved · No time limit (delete manually anytime)"
+                      : "Stays up to 5h if unseen · Clears once both reply & view · Type /id to share contact"}
                   </span>
                 </div>
               )}
@@ -1314,8 +1681,8 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                     </p>
                     <p className="text-[12px] text-[#6B7280] dark:text-[#71767B] max-w-sm mt-1 leading-relaxed">
                       {headerInfo.isGroup
-                        ? "Send a message to start collaborating. Every message stays for 5 hours before auto-clearing."
-                        : "Messages remain visible for 5 hours if unread, and auto-clear after both investors reply and see the thread."}
+                        ? "Send a message or /id number to start collaborating. Group messages have no expiry limit and are deleted manually."
+                        : "Messages remain visible for 5 hours if unread, and auto-clear after both investors reply and see. Type /id number for instant contact jump."}
                     </p>
                   </div>
                 ) : (
@@ -1325,6 +1692,15 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                     const isSeenByOther = seenList.some((id) => id !== myId);
                     const senderProfile = investorById.get(msg.senderId);
                     const senderDisplayName = senderProfile?.name || msg.senderName || "Investor";
+                    const canDeleteMsg = isMine || (headerInfo.isGroup && isGroupAdmin);
+
+                    // Resolve any `/123456` or `/id 123456` contact cards inside this message
+                    const slashIds = extractInlineSlashIds(msg.text);
+                    const contactCards = slashIds
+                      .map((token) => findInvestorBySlashToken(token, peerInvestors))
+                      .filter((inv, idx, arr): inv is Investor =>
+                        Boolean(inv && arr.findIndex((x) => x?.id === inv.id) === idx),
+                      );
 
                     return (
                       <div
@@ -1345,13 +1721,71 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                           }`}
                         >
                           <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+
+                          {contactCards.length > 0 && (
+                            <div className="mt-2 space-y-1.5">
+                              {contactCards.map((targetInv) => {
+                                const online = isPeerOnline(targetInv.id);
+                                return (
+                                  <button
+                                    key={targetInv.id}
+                                    type="button"
+                                    onClick={() => handleOpenDmWithInvestor(targetInv)}
+                                    className={`w-full text-left rounded-xl px-2.5 py-2 flex items-center justify-between gap-2.5 border transition-colors ${
+                                      isMine
+                                        ? "bg-white/15 hover:bg-white/25 border-white/25 text-white"
+                                        : "bg-[#F4F5F7] hover:bg-[#EAECEF] dark:bg-[#0D0F12] dark:hover:bg-[#1C2026] border-[#E5E7EB] dark:border-[#2F3336] text-[#111827] dark:text-white"
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <InvestorAvatar
+                                        name={targetInv.name}
+                                        photoUrl={targetInv.photoUrl}
+                                        isOnline={online}
+                                        sizeClass="w-8 h-8"
+                                      />
+                                      <div className="min-w-0">
+                                        <p className="text-[12px] font-semibold truncate">
+                                          {targetInv.name}
+                                        </p>
+                                        <p
+                                          className={`text-[10px] truncate ${
+                                            isMine
+                                              ? "text-white/85"
+                                              : "text-[#6B7280] dark:text-[#71767B]"
+                                          }`}
+                                        >
+                                          ID: {targetInv.investorId}
+                                          {online ? " · Online" : ""}
+                                        </p>
+                                      </div>
+                                    </div>
+                                    <span
+                                      className={`text-[11px] font-semibold shrink-0 ${
+                                        isMine
+                                          ? "text-white"
+                                          : "text-[#387DFF] dark:text-[#1D9BF0]"
+                                      }`}
+                                    >
+                                      Direct Msg →
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+
                           <div
                             className={`flex items-center justify-end gap-1.5 mt-1 text-[10px] tabular-nums ${
                               isMine ? "text-white/80" : "text-[#6B7280] dark:text-[#71767B]"
                             }`}
                           >
-                            <span>{formatRemainingTtl(msg.expiresAtMs, nowMs)}</span>
-                            <span>·</span>
+                            {!headerInfo.isGroup && msg.expiresAtMs ? (
+                              <>
+                                <span>{formatRemainingTtl(msg.expiresAtMs, nowMs)}</span>
+                                <span>·</span>
+                              </>
+                            ) : null}
                             <span>{formatChatTime(msg.createdAtMs)}</span>
                             {isMine && (
                               isSeenByOther ? (
@@ -1359,6 +1793,21 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                               ) : (
                                 <Check className="w-3.5 h-3.5 text-white/75" />
                               )
+                            )}
+                            {canDeleteMsg && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSingleMessage(msg)}
+                                className={`ml-0.5 p-0.5 rounded hover:opacity-100 opacity-75 ${
+                                  isMine
+                                    ? "text-white"
+                                    : "text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#DC2626] dark:hover:text-[#F87171]"
+                                }`}
+                                aria-label="Delete message"
+                                title="Delete message"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
                             )}
                           </div>
                         </div>
@@ -1368,6 +1817,61 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                 )}
                 <div ref={messagesEndRef} />
               </div>
+
+              {/* /id number Quick Contact & Direct Message Popup Bar */}
+              {draftText.trim().startsWith("/") && (
+                <div className="px-3 md:px-5 py-2 bg-[#F9FAFB] dark:bg-[#0D0F12] border-t border-[#ECEFF3] dark:border-[#2F3336] shrink-0">
+                  {composerSlashMatches.length > 0 ? (
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                      <p className="text-[10px] font-semibold uppercase tracking-wider text-[#6B7280] dark:text-[#71767B]">
+                        Quick Contact · Tap to Direct Message or press Send to share
+                      </p>
+                      {composerSlashMatches.map((matchInv) => {
+                        const online = isPeerOnline(matchInv.id);
+                        return (
+                          <div
+                            key={matchInv.id}
+                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#16181C] border border-[#E5E7EB] dark:border-[#2F3336]"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <InvestorAvatar
+                                name={matchInv.name}
+                                photoUrl={matchInv.photoUrl}
+                                isOnline={online}
+                                sizeClass="w-8 h-8"
+                              />
+                              <div className="min-w-0">
+                                <p className="text-[13px] font-medium truncate text-[#111827] dark:text-white">
+                                  {matchInv.name}
+                                </p>
+                                <p className="text-[11px] text-[#6B7280] dark:text-[#71767B] truncate">
+                                  ID: {matchInv.investorId}
+                                  {online ? " · Online" : ""}
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDraftText("");
+                                handleOpenDmWithInvestor(matchInv);
+                              }}
+                              className="px-3 py-1.5 rounded-md bg-[#387DFF] hover:bg-[#2F6CE5] dark:bg-[#1D9BF0] text-white text-[11px] font-medium shrink-0"
+                            >
+                              Direct Msg →
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-[#6B7280] dark:text-[#71767B]">
+                      Type investor ID after <span className="font-semibold">/</span> or{" "}
+                      <span className="font-semibold">/id 123456</span> to jump directly or share contact.
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* Message Composer */}
               <form
@@ -1380,7 +1884,7 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                     type="text"
                     value={draftText}
                     onChange={(e) => setDraftText(e.target.value)}
-                    placeholder={`Message ${headerInfo.title}...`}
+                    placeholder={`Message ${headerInfo.title} or type /id 123456...`}
                     maxLength={1200}
                     className="w-full bg-transparent text-[14px] text-[#111827] dark:text-[#E7E9EA] placeholder-[#9CA3AF] dark:placeholder-[#71767B] outline-none border-none p-0"
                   />
@@ -1525,13 +2029,21 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
 
               {/* Select Members & Assign Admins */}
               <div>
-                <div className="flex items-center justify-between mb-1.5">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
                   <label className="text-[12px] font-medium text-[#374151] dark:text-[#9CA3AF]">
-                    Add Investors & Choose Admins ({selectedMemberIds.length} selected)
+                    Add Investors & Admins ({selectedMemberIds.length} selected)
                   </label>
-                  <span className="text-[11px] text-[#6B7280] dark:text-[#71767B]">
-                    You are Admin by default
-                  </span>
+                  {filteredCreatePeers.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleToggleSelectAllCreate}
+                      className="text-[12px] font-semibold text-[#387DFF] dark:text-[#1D9BF0] shrink-0"
+                    >
+                      {areAllFilteredCreateSelected
+                        ? "Deselect All"
+                        : `Select All (${filteredCreatePeers.length})`}
+                    </button>
+                  )}
                 </div>
 
                 <div className="bg-[#F4F5F7] dark:bg-[#0D0F12] border border-[#E5E7EB] dark:border-[#2F3336] rounded-md px-3 min-h-[38px] flex items-center mb-2">
@@ -1546,16 +2058,7 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                 </div>
 
                 <div className="max-h-56 overflow-y-auto border border-[#ECEFF3] dark:border-[#2F3336] rounded-md divide-y divide-[#F1F3F6] dark:divide-[#202327]">
-                  {peerInvestors
-                    .filter((inv) => {
-                      const q = groupMemberSearch.trim().toLowerCase();
-                      if (!q) return true;
-                      return (
-                        (inv.name || "").toLowerCase().includes(q) ||
-                        (inv.investorId || "").toLowerCase().includes(q)
-                      );
-                    })
-                    .map((inv) => {
+                  {filteredCreatePeers.map((inv) => {
                       const isAdded = selectedMemberIds.includes(inv.id);
                       const isAdmin = selectedAdminIds.includes(inv.id);
                       return (
@@ -1580,6 +2083,7 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                             <InvestorAvatar
                               name={inv.name}
                               photoUrl={inv.photoUrl}
+                              isOnline={isPeerOnline(inv.id)}
                               sizeClass="w-8 h-8"
                             />
                             <div className="min-w-0">
@@ -1814,30 +2318,35 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                     </button>
                   </div>
 
-                  {showAddMembersPanel && (
-                    <div className="mb-3 p-2.5 rounded-lg bg-[#F9FAFB] dark:bg-[#0D0F12] border border-[#ECEFF3] dark:border-[#2F3336] space-y-2">
-                      <div className="bg-white dark:bg-[#000000] border border-[#E5E7EB] dark:border-[#2F3336] rounded-md px-2.5 min-h-[36px] flex items-center">
-                        <Search className="w-3.5 h-3.5 text-[#6B7280] dark:text-[#71767B] mr-2" />
-                        <input
-                          type="text"
-                          value={addMemberSearch}
-                          onChange={(e) => setAddMemberSearch(e.target.value)}
-                          placeholder="Search verified investor to add..."
-                          className="w-full bg-transparent text-[12px] text-[#111827] dark:text-white outline-none border-none p-0"
-                        />
-                      </div>
-                      <div className="max-h-40 overflow-y-auto divide-y divide-[#F1F3F6] dark:divide-[#202327]">
-                        {peerInvestors
-                          .filter((inv) => !activeRoom.memberIds.includes(inv.id))
-                          .filter((inv) => {
-                            const q = addMemberSearch.trim().toLowerCase();
-                            if (!q) return true;
-                            return (
-                              (inv.name || "").toLowerCase().includes(q) ||
-                              (inv.investorId || "").toLowerCase().includes(q)
-                            );
-                          })
-                          .map((inv) => (
+                  {showAddMembersPanel && (() => {
+                    const addableFiltered = peerInvestors
+                      .filter((inv) => !activeRoom.memberIds.includes(inv.id))
+                      .filter((inv) => matchesInvestorSearch(inv, addMemberSearch));
+                    return (
+                      <div className="mb-3 p-2.5 rounded-lg bg-[#F9FAFB] dark:bg-[#0D0F12] border border-[#ECEFF3] dark:border-[#2F3336] space-y-2">
+                        <div className="flex items-center gap-2">
+                          <div className="flex-1 bg-white dark:bg-[#000000] border border-[#E5E7EB] dark:border-[#2F3336] rounded-md px-2.5 min-h-[36px] flex items-center">
+                            <Search className="w-3.5 h-3.5 text-[#6B7280] dark:text-[#71767B] mr-2" />
+                            <input
+                              type="text"
+                              value={addMemberSearch}
+                              onChange={(e) => setAddMemberSearch(e.target.value)}
+                              placeholder="Search verified investor to add..."
+                              className="w-full bg-transparent text-[12px] text-[#111827] dark:text-white outline-none border-none p-0"
+                            />
+                          </div>
+                          {addableFiltered.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleAddAllMembersToGroup(addableFiltered.map((i) => i.id))}
+                              className="min-h-[36px] px-2.5 py-1 rounded-md bg-[#387DFF] dark:bg-[#1D9BF0] text-white text-[11px] font-semibold shrink-0"
+                            >
+                              Add All ({addableFiltered.length})
+                            </button>
+                          )}
+                        </div>
+                        <div className="max-h-40 overflow-y-auto divide-y divide-[#F1F3F6] dark:divide-[#202327]">
+                          {addableFiltered.map((inv) => (
                             <div
                               key={inv.id}
                               className="py-2 flex items-center justify-between gap-2"
@@ -1846,6 +2355,7 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                                 <InvestorAvatar
                                   name={inv.name}
                                   photoUrl={inv.photoUrl}
+                                  isOnline={isPeerOnline(inv.id)}
                                   sizeClass="w-7 h-7"
                                 />
                                 <div className="min-w-0">
@@ -1866,9 +2376,10 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                               </button>
                             </div>
                           ))}
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
                 </div>
               )}
 
@@ -1878,6 +2389,7 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                   const inv = investorById.get(memberId);
                   const memberName = memberId === myId ? `${myName} (You)` : inv?.name || "Investor";
                   const memberCode = inv?.investorId || (memberId === myId ? myCode : "");
+                  const online = memberId === myId ? true : isPeerOnline(memberId);
                   const isMemberAdmin = (
                     activeRoom.adminIds && activeRoom.adminIds.length > 0
                       ? activeRoom.adminIds
@@ -1893,6 +2405,7 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                         <InvestorAvatar
                           name={inv?.name || memberName}
                           photoUrl={memberId === myId ? myPhotoUrl : inv?.photoUrl}
+                          isOnline={online}
                           sizeClass="w-9 h-9"
                         />
                         <div className="min-w-0">
@@ -1906,11 +2419,10 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                               </span>
                             )}
                           </div>
-                          {memberCode && (
-                            <p className="text-[11px] text-[#6B7280] dark:text-[#71767B]">
-                              ID: {memberCode}
-                            </p>
-                          )}
+                          <p className="text-[11px] text-[#6B7280] dark:text-[#71767B]">
+                            {memberCode ? `ID: ${memberCode}` : ""}
+                            {online ? `${memberCode ? " · " : ""}Online` : ""}
+                          </p>
                         </div>
                       </div>
 
@@ -1945,8 +2457,19 @@ export default function InvestorChat({ isActive = true }: InvestorChatProps) {
                 })}
               </div>
 
-              {/* Leave / Delete Group Footer Actions */}
+              {/* Leave / Clear / Delete Group Footer Actions */}
               <div className="pt-1 pb-[env(safe-area-inset-bottom)] flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowGroupInfo(false);
+                    setConfirmClearGroupChat(true);
+                  }}
+                  className="w-full min-h-[42px] px-4 py-2 rounded-md border border-[#E5E7EB] dark:border-[#2F3336] text-[13px] font-medium text-[#374151] dark:text-[#E7E9EA] flex items-center justify-center gap-2 hover:bg-[#F9FAFB] dark:hover:bg-[#1C2026]"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Clear All Group Chat Messages</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleLeaveGroup}

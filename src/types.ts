@@ -349,7 +349,14 @@ export interface ChatMessage {
   senderPhotoUrl?: string;
   text: string;
   createdAtMs: number;
-  expiresAtMs: number;
+  expiresAtMs?: number;
   seenBy: string[];
+}
+
+export interface InvestorPresence {
+  id: string;
+  investorId?: string;
+  isOnline: boolean;
+  lastActiveMs: number;
 }
 

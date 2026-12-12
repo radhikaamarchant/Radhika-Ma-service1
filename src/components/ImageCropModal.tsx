@@ -1,4 +1,5 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef } from "react";
+import { createPortal } from "react-dom";
 import ReactCrop, { type Crop, centerCrop, makeAspectCrop } from "react-image-crop";
 import "react-image-crop/dist/ReactCrop.css";
 
@@ -85,13 +86,13 @@ export default function ImageCropModal({ imageUrl, onClose, onCrop }: Props) {
     onCrop(base64Image);
   };
 
-  return (
-    <div className="fixed inset-0 z-[100] bg-black md:bg-black/80 flex flex-col md:items-center md:justify-center md:p-8">
+  const modalContent = (
+    <div className="fixed inset-0 z-[300] bg-black md:bg-black/80 flex flex-col md:items-center md:justify-center md:p-8">
       {/* Mobile Header (Hidden on Desktop) */}
       <div className="md:hidden flex justify-between items-center p-4 bg-black text-white mobile-modal-safe w-full shrink-0">
-        <button onClick={onClose} className="px-3 py-1 font-normal text-[15px]">Cancel</button>
+        <button type="button" onClick={onClose} className="px-3 py-1 font-normal text-[15px]">Cancel</button>
         <span className="font-normal text-[16px]">Crop Image</span>
-        <button onClick={handleSave} className="px-3 py-1 text-kite-blue font-medium text-[15px]">Done</button>
+        <button type="button" onClick={handleSave} className="px-3 py-1 text-kite-blue font-medium text-[15px]">Done</button>
       </div>
 
       {/* Desktop Modal Container */}
@@ -100,10 +101,10 @@ export default function ImageCropModal({ imageUrl, onClose, onCrop }: Props) {
         <div className="hidden md:flex justify-between items-center p-4 border-b border-kite-border bg-white dark:bg-kite-surface text-kite-text shrink-0">
           <span className="font-medium text-[16px]">Crop Image</span>
           <div className="flex space-x-3">
-            <button onClick={onClose} className="px-4 py-1.5 font-medium text-kite-text-light hover:bg-gray-100 dark:md:hover:bg-[#000000] rounded transition-colors text-[14px]">
+            <button type="button" onClick={onClose} className="px-4 py-1.5 font-medium text-kite-text-light hover:bg-gray-100 dark:md:hover:bg-[#000000] rounded transition-colors text-[14px]">
               Cancel
             </button>
-            <button onClick={handleSave} className="px-4 py-1.5 bg-[#4184F3] hover:bg-[#387ED1] text-white font-medium rounded transition-colors text-[14px]">
+            <button type="button" onClick={handleSave} className="px-4 py-1.5 bg-[#4184F3] hover:bg-[#387ED1] text-white font-medium rounded transition-colors text-[14px]">
               Save
             </button>
           </div>
@@ -130,4 +131,10 @@ export default function ImageCropModal({ imageUrl, onClose, onCrop }: Props) {
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+
+  return modalContent;
 }
